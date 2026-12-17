@@ -4,6 +4,7 @@ const { test } = require('node:test');
 const { Prisma } = require('@prisma/client');
 const { RazorpayService } = require('../dist/integrations/razorpay.service');
 const { WhatsAppService } = require('../dist/integrations/whatsapp.service');
+const { WorkflowsService } = require('../dist/workflows/workflows.service');
 const {
   buildWhatsAppTemplatePayload,
   mapRazorpayMethod,
@@ -101,6 +102,42 @@ test('queues WhatsApp messages only for opted-in members', async () => {
   assert.equal(queued.length, 1);
   assert.equal(queued[0].where.dedupeKey, 'payment:payment_test');
   assert.deepEqual(JSON.parse(queued[0].create.parameters), input.parameters);
+});
+
+test('updates queued receipt parameters when a payment amount is edited', async () => {
+  const parameters = ['Asha', 'FitFlow', '₹999.00', '17/12/2026', 'Gym payment'];
+  let savedParameters;
+  const transaction = {
+    payment: {
+      async findFirst() {
+        return { id: 'payment_test', status: 'RECORDED', paymentOrderId: null };
+      },
+      async update({ data }) {
+        return {
+          id: 'payment_test',
+          amount: new Prisma.Decimal(data.amount),
+          member: { fullName: 'Asha' },
+        };
+      },
+    },
+    whatsAppMessage: {
+      async findFirst() {
+        return { id: 'message_test', parameters: JSON.stringify(parameters) };
+      },
+      async update({ data }) {
+        savedParameters = JSON.parse(data.parameters);
+      },
+    },
+  };
+  const prisma = {
+    $transaction: (callback) => callback(transaction),
+  };
+  const workflows = new WorkflowsService(prisma, {});
+
+  const result = await workflows.updatePayment('gym_test', 'payment_test', { amount: 125 });
+
+  assert.equal(result.amount, 125);
+  assert.equal(savedParameters[2], '₹125.00');
 });
 
 test('creates a Razorpay payment link using the server-side plan price', async (t) => {

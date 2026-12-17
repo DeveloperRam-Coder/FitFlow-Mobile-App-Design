@@ -36,6 +36,16 @@ export type Plan = {
   isActive: boolean;
 };
 
+export type Membership = {
+  id: string;
+  memberId: string;
+  planId: string;
+  startDate: string;
+  endDate: string;
+  status: 'ACTIVE' | 'EXPIRED' | 'CANCELLED';
+  plan: { name: string; price: number };
+};
+
 export type Payment = {
   id: string;
   memberId: string;
@@ -146,6 +156,28 @@ export const api = {
     request<Member>(`/members/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) }),
   deactivateMember: (id: string) =>
     request<Member>(`/members/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  memberships: (memberId: string) =>
+    request<Membership[]>(`/members/${encodeURIComponent(memberId)}/memberships`),
+  createMembership: (memberId: string, input: {
+    planId: string; paidAmount?: number; paymentMethod?: Payment['method'];
+  }) =>
+    request<Membership>(`/members/${encodeURIComponent(memberId)}/memberships`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  updateMembership: (id: string, input: {
+    planId?: string; startDate?: string; endDate?: string; status?: 'ACTIVE' | 'CANCELLED';
+  }) =>
+    request<Membership>(`/memberships/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        ...input,
+        ...(input.startDate ? { startDate: `${input.startDate}T00:00:00.000Z` } : {}),
+        ...(input.endDate ? { endDate: `${input.endDate}T00:00:00.000Z` } : {}),
+      }),
+    }),
+  cancelMembership: (id: string) =>
+    request<Membership>(`/memberships/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   plans: () => request<Plan[]>('/plans'),
   createPlan: (input: { name: string; durationDays: number; price: number; description?: string }) =>
     request<Plan>('/plans', { method: 'POST', body: JSON.stringify(input) }),
@@ -172,7 +204,8 @@ export const api = {
     }),
   checkIn: (memberId: string) =>
     request<{ id: string }>('/attendance/check-in', { method: 'POST', body: JSON.stringify({ memberId }) }),
-  attendance: () => request<Attendance[]>('/attendance'),
+  attendance: (date?: string) =>
+    request<Attendance[]>(`/attendance${date ? `?date=${encodeURIComponent(date)}` : ''}`),
   updateAttendance: (id: string, checkedInAt: string) => {
     const date = new Date(checkedInAt);
     if (Number.isNaN(date.getTime())) throw new Error('Enter a valid check-in date and time.');

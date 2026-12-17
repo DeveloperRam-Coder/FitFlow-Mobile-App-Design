@@ -18,6 +18,12 @@ The Android emulator uses `http://10.0.2.2:3000/api` by default. Online membersh
 
 Member deletion deactivates the account, plan deletion archives it, and payment/attendance deletion records a void instead of erasing history. Voided payments are excluded from revenue; Razorpay-settled payments cannot be edited or voided outside a provider refund workflow.
 
+Memberships can be listed per member, renewed with an active plan, edited, and cancelled/reactivated from the member list. Payment and attendance history remain available after a void; attendance can be filtered by UTC date.
+
+## Demo records
+
+To add repeatable sample data to a local gym, run `npm run db:seed:demo -- --confirm` from `server/`. The command adds 10 demo members, plans, memberships, payments, and attendance entries using synthetic names and reserved `.test` email addresses; it does not send WhatsApp messages. It retains existing demo records on reruns and never removes data. If the database has more than one gym, set `DEMO_GYM_ID` to the intended gym ID before running the command.
+
 ## Razorpay sandbox
 
 1. In `server/.env`, set `RAZORPAY_MODE="test"`, then add your Razorpay **test-mode** key ID and key secret. Never put provider credentials in the client app.

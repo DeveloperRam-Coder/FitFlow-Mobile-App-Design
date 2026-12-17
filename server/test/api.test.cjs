@@ -147,6 +147,45 @@ test('serves authenticated gym workflows with tenant isolation', async (t) => {
   assert.equal(member.fullName, 'Asha Updated');
   assert.equal(member.phone, '9876543211');
 
+  const firstMembershipsResponse = await request(baseUrl, `/members/${member.id}/memberships`, {
+    token: owner.token,
+  });
+  assert.equal(firstMembershipsResponse.status, 200);
+  const firstMemberships = await firstMembershipsResponse.json();
+  assert.equal(firstMemberships.length, 1);
+  const renewedMembershipResponse = await request(baseUrl, `/members/${member.id}/memberships`, {
+    method: 'POST',
+    token: owner.token,
+    body: { planId: plan.id, paidAmount: 75, paymentMethod: 'CASH' },
+  });
+  assert.equal(renewedMembershipResponse.status, 201);
+  const renewedMembership = await renewedMembershipResponse.json();
+  assert.equal(renewedMembership.planId, plan.id);
+  assert.ok(new Date(renewedMembership.startDate) > new Date(firstMemberships[0].endDate));
+  assert.equal((await (await request(baseUrl, `/members/${member.id}/memberships`, {
+    token: owner.token,
+  })).json()).length, 2);
+
+  const adjustedEndDate = new Date(new Date(renewedMembership.endDate).getTime() + 86_400_000);
+  const adjustedMembershipResponse = await request(baseUrl, `/memberships/${renewedMembership.id}`, {
+    method: 'PATCH',
+    token: owner.token,
+    body: { endDate: adjustedEndDate.toISOString() },
+  });
+  assert.equal(adjustedMembershipResponse.status, 200);
+  assert.equal(new Date((await adjustedMembershipResponse.json()).endDate).getTime(), adjustedEndDate.getTime());
+  const cancelledMembershipResponse = await request(baseUrl, `/memberships/${renewedMembership.id}`, {
+    method: 'DELETE',
+    token: owner.token,
+  });
+  assert.equal((await cancelledMembershipResponse.json()).status, 'CANCELLED');
+  const reactivatedMembershipResponse = await request(baseUrl, `/memberships/${renewedMembership.id}`, {
+    method: 'PATCH',
+    token: owner.token,
+    body: { status: 'ACTIVE' },
+  });
+  assert.equal((await reactivatedMembershipResponse.json()).status, 'ACTIVE');
+
   const memberList = await request(baseUrl, '/members', { token: owner.token });
   assert.equal(memberList.status, 200);
   assert.equal((await memberList.json()).length, 1);
@@ -203,7 +242,7 @@ test('serves authenticated gym workflows with tenant isolation', async (t) => {
     body: { amount: 160 },
   })).status, 409);
   const payments = await request(baseUrl, '/payments', { token: owner.token });
-  assert.equal((await payments.json()).length, 2);
+  assert.equal((await payments.json()).length, 3);
 
   const checkIn = await request(baseUrl, '/attendance/check-in', {
     method: 'POST',
@@ -220,6 +259,14 @@ test('serves authenticated gym workflows with tenant isolation', async (t) => {
   });
   assert.equal(movedCheckIn.status, 200);
   assert.equal((await request(baseUrl, '/attendance', { token: owner.token })).status, 200);
+  const attendanceDate = attendance.checkedInAt.slice(0, 10);
+  const filteredAttendance = await request(baseUrl, `/attendance?date=${attendanceDate}`, {
+    token: owner.token,
+  });
+  assert.equal((await filteredAttendance.json()).length, 1);
+  assert.equal((await request(baseUrl, '/attendance?date=not-a-date', {
+    token: owner.token,
+  })).status, 400);
   assert.equal((await request(baseUrl, '/attendance/check-in', {
     method: 'POST',
     token: owner.token,
@@ -241,7 +288,7 @@ test('serves authenticated gym workflows with tenant isolation', async (t) => {
   assert.equal(dashboard.totalMembers, 1);
   assert.equal(dashboard.activeMembers, 1);
   assert.equal(dashboard.todayAttendance, 1);
-  assert.equal(dashboard.monthlyRevenue, 999);
+  assert.equal(dashboard.monthlyRevenue, 1074);
 
   const whatsappStatus = await request(baseUrl, '/whatsapp/status', { token: owner.token });
   assert.equal(whatsappStatus.status, 200);
@@ -270,6 +317,11 @@ test('serves authenticated gym workflows with tenant isolation', async (t) => {
   assert.equal((await request(baseUrl, `/plans/${plan.id}`, {
     method: 'DELETE',
     token: otherOwner.token,
+  })).status, 404);
+  assert.equal((await request(baseUrl, `/memberships/${renewedMembership.id}`, {
+    method: 'PATCH',
+    token: otherOwner.token,
+    body: { status: 'CANCELLED' },
   })).status, 404);
   assert.equal((await request(baseUrl, `/payments/${payment.id}`, {
     method: 'DELETE',

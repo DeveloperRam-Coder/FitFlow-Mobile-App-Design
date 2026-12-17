@@ -11,6 +11,7 @@
     "db:push": "prisma db push",
     "db:migrate": "prisma migrate dev --name init",
     "db:studio": "prisma studio",
+    "db:seed:demo": "node prisma/seed-demo.cjs",
     "test": "npm run build && node --test"
   },
   "dependencies": {

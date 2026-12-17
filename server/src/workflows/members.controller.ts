@@ -71,6 +71,22 @@ class UpdateMemberDto {
   status?: string;
 }
 
+class CreateMembershipDto {
+  @IsString()
+  @MinLength(1)
+  planId!: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0.01)
+  paidAmount?: number;
+
+  @IsOptional()
+  @IsIn(PAYMENT_METHODS)
+  paymentMethod?: string;
+}
+
 type AuthRequest = Request & { user: AuthUser };
 
 @Controller('members')
@@ -91,6 +107,20 @@ export class MembersController {
   @Patch(':id')
   update(@Req() req: AuthRequest, @Param('id') memberId: string, @Body() body: UpdateMemberDto) {
     return this.workflows.updateMember(req.user.gymId, memberId, body);
+  }
+
+  @Get(':id/memberships')
+  memberships(@Req() req: AuthRequest, @Param('id') memberId: string) {
+    return this.workflows.memberships(req.user.gymId, memberId);
+  }
+
+  @Post(':id/memberships')
+  createMembership(
+    @Req() req: AuthRequest,
+    @Param('id') memberId: string,
+    @Body() body: CreateMembershipDto,
+  ) {
+    return this.workflows.createMembership(req.user.gymId, memberId, body);
   }
 
   @Delete(':id')

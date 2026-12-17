@@ -13,6 +13,7 @@ export class WorkflowsService {
   members(gymId: string, search?: string) {
     const term = search?.trim();
     const today = this.today();
+    const now = new Date();
     return this.prisma.member.findMany({
       where: {
         gymId,
@@ -25,7 +26,7 @@ export class WorkflowsService {
       },
       include: {
         memberships: {
-          where: { status: 'ACTIVE', endDate: { gte: today } },
+          where: { status: 'ACTIVE', startDate: { lte: now }, endDate: { gte: today } },
           orderBy: { startDate: 'desc' },
           take: 1,
           include: { plan: { select: { name: true } } },
@@ -128,6 +129,21 @@ export class WorkflowsService {
           ...(input.status === 'INACTIVE' ? { whatsappConsent: false } : {}),
         },
       });
+      if (input.fullName !== undefined && input.fullName.trim() !== member.fullName) {
+        const messages = await transaction.whatsAppMessage.findMany({
+          where: { memberId, gymId, status: { in: ['PENDING', 'FAILED'] } },
+          select: { id: true, parameters: true },
+        });
+        await Promise.all(messages.map(async (message) => {
+          const parameters = JSON.parse(message.parameters) as string[];
+          if (!Array.isArray(parameters) || parameters.length === 0) return;
+          parameters[0] = updated.fullName;
+          await transaction.whatsAppMessage.update({
+            where: { id: message.id },
+            data: { parameters: JSON.stringify(parameters) },
+          });
+        }));
+      }
       if (input.status === 'INACTIVE') {
         await transaction.whatsAppMessage.updateMany({
           where: { memberId, gymId, status: { in: ['PENDING', 'FAILED'] } },
@@ -136,6 +152,144 @@ export class WorkflowsService {
       }
       return updated;
     });
+  }
+
+  async memberships(gymId: string, memberId: string) {
+    const member = await this.prisma.member.findFirst({
+      where: { id: memberId, gymId },
+      select: { id: true },
+    });
+    if (!member) throw new NotFoundException('Member not found');
+    const today = this.today();
+    return this.prisma.membership.findMany({
+      where: { gymId, memberId },
+      include: { plan: { select: { name: true, price: true } } },
+      orderBy: { createdAt: 'desc' },
+    }).then((memberships) => memberships.map((membership) => ({
+      ...membership,
+      status: membership.status === 'ACTIVE' && membership.endDate < today
+        ? 'EXPIRED'
+        : membership.status,
+      plan: { ...membership.plan, price: Number(membership.plan.price) },
+    })));
+  }
+
+  async createMembership(gymId: string, memberId: string, input: {
+    planId: string; paidAmount?: number; paymentMethod?: string;
+  }) {
+    const [member, plan] = await Promise.all([
+      this.prisma.member.findFirst({
+        where: { id: memberId, gymId, status: 'ACTIVE' },
+        include: { gym: { select: { name: true } } },
+      }),
+      this.prisma.plan.findFirst({ where: { id: input.planId, gymId, isActive: true } }),
+    ]);
+    if (!member) throw new NotFoundException('Active member not found');
+    if (!plan) throw new NotFoundException('Active membership plan not found');
+
+    const latestActiveMembership = await this.prisma.membership.findFirst({
+      where: { gymId, memberId, status: 'ACTIVE', endDate: { gte: this.today() } },
+      orderBy: { endDate: 'desc' },
+    });
+    const startDate = latestActiveMembership
+      ? new Date(latestActiveMembership.endDate)
+      : new Date();
+    if (latestActiveMembership) startDate.setUTCDate(startDate.getUTCDate() + 1);
+    const endDate = new Date(startDate);
+    endDate.setUTCDate(endDate.getUTCDate() + plan.durationDays);
+
+    return this.prisma.$transaction(async (transaction) => {
+      const membership = await transaction.membership.create({
+        data: { gymId, memberId, planId: plan.id, startDate, endDate },
+        include: { plan: { select: { name: true, price: true } } },
+      });
+      if (input.paidAmount !== undefined) {
+        const payment = await transaction.payment.create({
+          data: {
+            gymId,
+            memberId,
+            membershipId: membership.id,
+            amount: new Prisma.Decimal(input.paidAmount),
+            method: input.paymentMethod ?? 'UPI',
+          },
+          select: { id: true },
+        });
+        await this.whatsapp.enqueue(transaction, {
+          gymId,
+          memberId,
+          memberName: member.fullName,
+          memberPhone: member.phone,
+          gymName: member.gym.name,
+          type: 'PAYMENT_RECEIPT',
+          dedupeKey: `payment:${payment.id}`,
+          parameters: [
+            member.fullName,
+            member.gym.name,
+            formatRupees(input.paidAmount),
+            new Date().toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }),
+            plan.name,
+          ],
+        });
+      }
+      return {
+        ...membership,
+        plan: { ...membership.plan, price: Number(membership.plan.price) },
+      };
+    });
+  }
+
+  async updateMembership(gymId: string, membershipId: string, input: {
+    planId?: string; startDate?: Date; endDate?: Date; status?: string;
+  }) {
+    const membership = await this.prisma.membership.findFirst({
+      where: { id: membershipId, gymId },
+    });
+    if (!membership) throw new NotFoundException('Membership not found');
+    const plan = input.planId
+      ? await this.prisma.plan.findFirst({ where: { id: input.planId, gymId, isActive: true } })
+      : null;
+    if (input.planId && !plan) throw new NotFoundException('Active membership plan not found');
+    const startDate = input.startDate ?? membership.startDate;
+    const endDate = input.endDate ?? (
+      plan
+        ? new Date(startDate.getTime() + plan.durationDays * 86_400_000)
+        : membership.endDate
+    );
+    if (endDate <= startDate) {
+      throw new BadRequestException('Membership end date must be after its start date');
+    }
+
+    return this.prisma.$transaction(async (transaction) => {
+      const updated = await transaction.membership.update({
+        where: { id: membershipId },
+        data: {
+          ...(input.planId ? { planId: input.planId } : {}),
+          startDate,
+          endDate,
+          ...(input.status ? { status: input.status } : {}),
+        },
+        include: { plan: { select: { name: true, price: true } } },
+      });
+      if (input.status === 'CANCELLED' || input.planId || input.startDate || input.endDate) {
+        await transaction.whatsAppMessage.updateMany({
+          where: {
+            gymId,
+            memberId: membership.memberId,
+            dedupeKey: { startsWith: `expiry:${membershipId}:` },
+            status: { in: ['PENDING', 'FAILED'] },
+          },
+          data: { status: 'CANCELLED', lastError: 'The membership changed.' },
+        });
+      }
+      return {
+        ...updated,
+        plan: { ...updated.plan, price: Number(updated.plan.price) },
+      };
+    });
+  }
+
+  cancelMembership(gymId: string, membershipId: string) {
+    return this.updateMembership(gymId, membershipId, { status: 'CANCELLED' });
   }
 
   deactivateMember(gymId: string, memberId: string) {
@@ -200,24 +354,45 @@ export class WorkflowsService {
       where: { gymId },
       include: { member: { select: { fullName: true } } },
       orderBy: { paidAt: 'desc' },
-      take: 100,
     }).then((payments) => payments.map((payment) => ({ ...payment, amount: Number(payment.amount) })));
   }
 
   async updatePayment(gymId: string, paymentId: string, input: { amount?: number; method?: string }) {
-    const payment = await this.prisma.payment.findFirst({ where: { id: paymentId, gymId } });
-    if (!payment) throw new NotFoundException('Payment not found');
-    if (payment.status === 'VOID') throw new ConflictException('Voided payments cannot be edited');
-    if (payment.paymentOrderId) throw new ConflictException('Razorpay payments cannot be edited');
-    const updated = await this.prisma.payment.update({
-      where: { id: paymentId },
-      data: {
-        ...(input.amount !== undefined ? { amount: new Prisma.Decimal(input.amount) } : {}),
-        ...(input.method !== undefined ? { method: input.method } : {}),
-      },
-      include: { member: { select: { fullName: true } } },
+    return this.prisma.$transaction(async (transaction) => {
+      const payment = await transaction.payment.findFirst({ where: { id: paymentId, gymId } });
+      if (!payment) throw new NotFoundException('Payment not found');
+      if (payment.status === 'VOID') throw new ConflictException('Voided payments cannot be edited');
+      if (payment.paymentOrderId) throw new ConflictException('Razorpay payments cannot be edited');
+      const updated = await transaction.payment.update({
+        where: { id: paymentId },
+        data: {
+          ...(input.amount !== undefined ? { amount: new Prisma.Decimal(input.amount) } : {}),
+          ...(input.method !== undefined ? { method: input.method } : {}),
+        },
+        include: { member: { select: { fullName: true } } },
+      });
+      if (input.amount !== undefined) {
+        const message = await transaction.whatsAppMessage.findFirst({
+          where: {
+            gymId,
+            dedupeKey: `payment:${paymentId}`,
+            status: { in: ['PENDING', 'FAILED'] },
+          },
+          select: { id: true, parameters: true },
+        });
+        if (message) {
+          const parameters = JSON.parse(message.parameters) as string[];
+          if (Array.isArray(parameters) && parameters.length > 2) {
+            parameters[2] = formatRupees(input.amount);
+            await transaction.whatsAppMessage.update({
+              where: { id: message.id },
+              data: { parameters: JSON.stringify(parameters) },
+            });
+          }
+        }
+      }
+      return { ...updated, amount: Number(updated.amount) };
     });
-    return { ...updated, amount: Number(updated.amount) };
   }
 
   async voidPayment(gymId: string, paymentId: string) {
@@ -280,10 +455,16 @@ export class WorkflowsService {
     return { ...payment, amount: Number(payment.amount) };
   }
 
-  async attendance(gymId: string) {
-    const today = this.today();
+  async attendance(gymId: string, dateValue?: string) {
+    let date = this.today();
+    if (dateValue) {
+      date = new Date(`${dateValue}T00:00:00.000Z`);
+      if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== dateValue) {
+        throw new BadRequestException('Attendance date must use YYYY-MM-DD format');
+      }
+    }
     return this.prisma.attendance.findMany({
-      where: { gymId, date: today },
+      where: { gymId, date },
       include: { member: { select: { fullName: true } } },
       orderBy: { checkedInAt: 'desc' },
     });
@@ -421,11 +602,17 @@ export class WorkflowsService {
         where: {
           gymId,
           status: 'ACTIVE',
-          memberships: { some: { status: 'ACTIVE', endDate: { gte: today } } },
+          memberships: { some: { status: 'ACTIVE', startDate: { lte: now }, endDate: { gte: today } } },
         },
       }),
       this.prisma.membership.count({
-        where: { gymId, status: 'ACTIVE', endDate: { gte: today, lte: soon } },
+        where: {
+          gymId,
+          status: 'ACTIVE',
+          startDate: { lte: now },
+          endDate: { gte: today, lte: soon },
+          member: { is: { status: 'ACTIVE' } },
+        },
       }),
       this.prisma.payment.aggregate({
         where: { gymId, status: 'RECORDED', paidAt: { gte: monthStart } },
@@ -441,11 +628,12 @@ export class WorkflowsService {
       this.prisma.member.findMany({
         where: {
           gymId,
-          memberships: { some: { status: 'ACTIVE', endDate: { gte: today, lte: soon } } },
+          status: 'ACTIVE',
+          memberships: { some: { status: 'ACTIVE', startDate: { lte: now }, endDate: { gte: today, lte: soon } } },
         },
         include: {
           memberships: {
-            where: { status: 'ACTIVE', endDate: { gte: today, lte: soon } },
+            where: { status: 'ACTIVE', startDate: { lte: now }, endDate: { gte: today, lte: soon } },
             orderBy: { endDate: 'asc' },
             take: 1,
             include: { plan: { select: { name: true } } },

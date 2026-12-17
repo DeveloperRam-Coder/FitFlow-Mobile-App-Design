@@ -18,7 +18,7 @@ import {
 } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { api, ApiError, Attendance, Dashboard, GatewayPaymentOrder, Member, Payment, Plan, WhatsAppStatus } from './src/api';
+import { api, ApiError, Attendance, Dashboard, GatewayPaymentOrder, Member, Membership, Payment, Plan, WhatsAppStatus } from './src/api';
 
 const colors = {
   ink: '#15221E',
@@ -51,17 +51,21 @@ export default function App() {
   >(null);
   const [gatewayOrder, setGatewayOrder] = useState<GatewayPaymentOrder | null>(null);
   const [search, setSearch] = useState('');
+  const [attendanceDate, setAttendanceDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [form, setForm] = useState<Record<string, string>>({});
   const [consent, setConsent] = useState(false);
   const [authForm, setAuthForm] = useState({ gymName: '', ownerName: '', email: '', password: '' });
   const [error, setError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
   const memberSearchInitialized = useRef(false);
+  const submitLock = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const [membershipMember, setMembershipMember] = useState<Member | null>(null);
 
   const reload = useCallback(async () => {
     setError('');
     const [dash, mems, plns, pays, att, wa] = await Promise.all([
-      api.dashboard(), api.members(search), api.plans(), api.payments(), api.attendance(),
+      api.dashboard(), api.members(search), api.plans(), api.payments(), api.attendance(attendanceDate),
       api.whatsappStatus().catch(() => null),
     ]);
     setDashboard(dash);
@@ -70,7 +74,7 @@ export default function App() {
     setPayments(pays);
     setAttendance(att);
     setWhatsAppStatus(wa);
-  }, [search]);
+  }, [search, attendanceDate]);
 
   const checkPaymentStatus = useCallback(async (orderId: string) => {
     try {
@@ -156,6 +160,21 @@ export default function App() {
     };
   }, [authenticated, tokenReady, search]);
 
+  useEffect(() => {
+    if (!authenticated || !tokenReady) return;
+    if (!isValidDateInput(attendanceDate)) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      api.attendance(attendanceDate)
+        .then((result) => { if (active) setAttendance(result); })
+        .catch((e: Error) => { if (active) setError(errorMessage(e)); });
+    }, 250);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [authenticated, tokenReady, attendanceDate]);
+
   const refresh = async () => {
     setRefreshing(true);
     try { await reload(); } catch (e) { setError(errorMessage(e)); } finally { setRefreshing(false); }
@@ -176,6 +195,9 @@ export default function App() {
   };
 
   const submitModal = async () => {
+    if (submitLock.current) return;
+    submitLock.current = true;
+    setSaving(true);
     setError('');
     try {
       if (modal === 'member') {
@@ -220,7 +242,8 @@ export default function App() {
           method: (form.method || 'UPI') as Payment['method'],
         });
       } else if (modal === 'editAttendance') {
-        await api.updateAttendance(form.id ?? '', form.checkedInAt ?? '');
+        const updated = await api.updateAttendance(form.id ?? '', form.checkedInAt ?? '');
+        setAttendanceDate(updated.checkedInAt.slice(0, 10));
       } else if (modal === 'onlinePayment') {
         const order = await api.createPaymentLink({
           memberId: form.memberId ?? '',
@@ -236,6 +259,10 @@ export default function App() {
       setForm({});
       await reload();
     } catch (e) { setError(errorMessage(e)); }
+    finally {
+      submitLock.current = false;
+      setSaving(false);
+    }
   };
 
   const checkIn = async (memberId: string) => {
@@ -280,6 +307,10 @@ export default function App() {
   const editMember = (member: Member) => {
     setForm({ id: member.id, fullName: member.fullName, phone: member.phone, email: member.email ?? '' });
     setModal('editMember');
+  };
+
+  const manageMemberships = (member: Member) => {
+    setMembershipMember(member);
   };
 
   const toggleMemberStatus = (member: Member) => {
@@ -374,6 +405,7 @@ export default function App() {
     setGatewayOrder(null);
     setWhatsAppStatus(null);
     setSearch('');
+    setMembershipMember(null);
   };
 
   if (!tokenReady) return <SafeAreaView style={styles.center}><ActivityIndicator color={colors.green} /></SafeAreaView>;
@@ -436,8 +468,8 @@ export default function App() {
           keyboardShouldPersistTaps="handled"
         >
           {tab === 'Home' && <DashboardScreen dashboard={dashboard} whatsappStatus={whatsappStatus} onNavigate={setTab} />}
-          {tab === 'Members' && <MembersScreen members={members} search={search} setSearch={setSearch} onAdd={() => { setForm({}); setConsent(false); setModal('member'); }} onEdit={editMember} onToggleStatus={toggleMemberStatus} onCheckIn={checkIn} onConsentChange={changeWhatsAppConsent} />}
-          {tab === 'Attendance' && <AttendanceScreen rows={attendance} members={members} onCheckIn={checkIn} onEdit={editAttendance} onVoid={voidAttendance} />}
+          {tab === 'Members' && <MembersScreen members={members} search={search} setSearch={setSearch} onAdd={() => { setForm({}); setConsent(false); setModal('member'); }} onEdit={editMember} onManageMemberships={manageMemberships} onToggleStatus={toggleMemberStatus} onCheckIn={checkIn} onConsentChange={changeWhatsAppConsent} />}
+          {tab === 'Attendance' && <AttendanceScreen rows={attendance} date={attendanceDate} onDateChange={setAttendanceDate} members={members} onCheckIn={checkIn} onEdit={editAttendance} onVoid={voidAttendance} />}
           {tab === 'Payments' && <PaymentsScreen
             payments={payments}
             members={members}
@@ -476,6 +508,7 @@ export default function App() {
         type={modal}
         form={form}
         setForm={setForm}
+        saving={saving}
         members={members}
         plans={plans}
         consent={consent}
@@ -483,6 +516,13 @@ export default function App() {
         gymName={dashboard?.gymName ?? ''}
         onClose={() => setModal(null)}
         onSubmit={submitModal}
+      />
+      <MembershipModal
+        member={membershipMember}
+        plans={plans}
+        onClose={() => setMembershipMember(null)}
+        onError={(e) => setError(errorMessage(e))}
+        onSaved={reload}
       />
     </SafeAreaView>
   );
@@ -549,12 +589,13 @@ function DashboardScreen({ dashboard, whatsappStatus, onNavigate }: {
   </>;
 }
 
-function MembersScreen({ members, search, setSearch, onAdd, onEdit, onToggleStatus, onCheckIn, onConsentChange }: {
+function MembersScreen({ members, search, setSearch, onAdd, onEdit, onManageMemberships, onToggleStatus, onCheckIn, onConsentChange }: {
   members: Member[];
   search: string;
   setSearch: (value: string) => void;
   onAdd: () => void;
   onEdit: (member: Member) => void;
+  onManageMemberships: (member: Member) => void;
   onToggleStatus: (member: Member) => void;
   onCheckIn: (id: string) => void;
   onConsentChange: (member: Member) => void;
@@ -563,51 +604,86 @@ function MembersScreen({ members, search, setSearch, onAdd, onEdit, onToggleStat
     <Text style={styles.eyebrow}>GYM DIRECTORY</Text><Text style={styles.heading}>Members</Text>
     <View style={styles.searchBox}><Feather name="search" size={17} color={colors.muted} /><TextInput value={search} onChangeText={setSearch} placeholder="Search name or phone" placeholderTextColor="#A0AAA4" style={styles.searchInput} /></View>
     <View style={styles.sectionHeading}><Text style={styles.sectionTitle}>{members.length} members</Text><Button title="+ Add member" onPress={onAdd} compact /></View>
-    <View style={styles.panel}>{members.map((member, i) => <View key={member.id} style={[styles.listRow, i > 0 && styles.rowBorder]}>
-      <Avatar name={member.fullName} /><View style={styles.rowMain}>
-        <Text style={styles.rowTitle}>{member.fullName}</Text>
-        <Text style={styles.rowSub}>{member.phone} · {member.memberships?.[0]?.plan.name ?? 'No active plan'}</Text>
-        <Pressable onPress={() => onConsentChange(member)} accessibilityRole="button">
-          <Text style={[styles.rowSub, member.whatsappConsent ? styles.consentEnabled : styles.consentDisabled]}>
-            {member.whatsappConsent ? 'WhatsApp updates on · tap to stop' : 'WhatsApp updates off · tap after opt-in'}
-          </Text>
-        </Pressable>
+    <View style={styles.panel}>{members.map((member, i) => <View key={member.id} style={[styles.memberEntry, i > 0 && styles.rowBorder]}>
+      <View style={styles.memberInfo}>
+        <Avatar name={member.fullName} />
+        <View style={styles.rowMain}>
+          <Text style={styles.rowTitle}>{member.fullName}</Text>
+          <Text style={styles.rowSub}>{member.phone} · {member.memberships?.[0]?.plan.name ?? 'No active plan'}</Text>
+          <Pressable onPress={() => onConsentChange(member)} accessibilityRole="button" disabled={member.status === 'INACTIVE'}>
+            <Text style={[styles.rowSub, member.whatsappConsent ? styles.consentEnabled : styles.consentDisabled]}>
+              {member.whatsappConsent ? 'WhatsApp updates on · tap to stop' : member.status === 'INACTIVE' ? 'Reactivate to manage WhatsApp updates' : 'WhatsApp updates off · tap after opt-in'}
+            </Text>
+          </Pressable>
+        </View>
       </View>
-      <View style={styles.rowActions}>
-        <Pressable onPress={() => onEdit(member)} style={styles.rowAction} accessibilityRole="button" accessibilityLabel={`Edit ${member.fullName}`}>
-          <Feather name="edit-2" size={15} color={colors.green} />
-        </Pressable>
-        <Pressable onPress={() => onToggleStatus(member)} style={styles.rowAction} accessibilityRole="button" accessibilityLabel={member.status === 'ACTIVE' ? `Deactivate ${member.fullName}` : `Reactivate ${member.fullName}`}>
-          <Feather name={member.status === 'ACTIVE' ? 'user-x' : 'user-check'} size={15} color={member.status === 'ACTIVE' ? colors.red : colors.green} />
-        </Pressable>
-        {member.status === 'ACTIVE' && <Pressable onPress={() => onCheckIn(member.id)} style={styles.checkButton}><Text style={styles.checkButtonText}>Check in</Text></Pressable>}
+      <View style={styles.memberActions}>
+        <IconAction icon="eye" label={`View ${member.fullName}`} onPress={() => Alert.alert(
+          member.fullName,
+          [
+            `Phone: ${member.phone}`,
+            `Email: ${member.email || 'Not provided'}`,
+            `Status: ${member.status}`,
+            `Joined: ${formatDate(member.joinedAt)}`,
+            `Active plan: ${member.memberships?.[0]?.plan.name ?? 'None'}`,
+          ].join('\n'),
+        )} />
+        <IconAction icon="layers" label={`Manage memberships for ${member.fullName}`} onPress={() => onManageMemberships(member)} />
+        <IconAction icon="edit-2" label={`Edit ${member.fullName}`} onPress={() => onEdit(member)} />
+        <IconAction
+          icon={member.status === 'ACTIVE' ? 'user-x' : 'user-check'}
+          label={member.status === 'ACTIVE' ? `Deactivate ${member.fullName}` : `Reactivate ${member.fullName}`}
+          color={member.status === 'ACTIVE' ? colors.red : colors.green}
+          onPress={() => onToggleStatus(member)}
+        />
+        {member.status === 'ACTIVE' && <IconAction icon="user-plus" label={`Check in ${member.fullName}`} onPress={() => onCheckIn(member.id)} />}
       </View>
     </View>)}{members.length === 0 && <Empty label="No members yet. Add your first member." />}</View>
   </>;
 }
 
-function AttendanceScreen({ rows, members, onCheckIn, onEdit, onVoid }: {
+function AttendanceScreen({ rows, date, onDateChange, members, onCheckIn, onEdit, onVoid }: {
   rows: Attendance[];
+  date: string;
+  onDateChange: (date: string) => void;
   members: Member[];
   onCheckIn: (id: string) => void;
   onEdit: (row: Attendance) => void;
   onVoid: (row: Attendance) => void;
 }) {
   const checkedMemberIds = new Set(rows.filter((row) => row.status === 'PRESENT').map((row) => row.memberId));
+  const isToday = date === new Date().toISOString().slice(0, 10);
   return <>
-    <Text style={styles.eyebrow}>FRONT DESK</Text><Text style={styles.heading}>Attendance</Text><Text style={styles.subtitle}>{rows.filter((row) => row.status === 'PRESENT').length} check-ins today</Text>
+    <Text style={styles.eyebrow}>FRONT DESK</Text><Text style={styles.heading}>Attendance</Text>
+    <View style={styles.searchBox}>
+      <Feather name="calendar" size={17} color={colors.muted} />
+      <TextInput value={date} onChangeText={onDateChange} placeholder="YYYY-MM-DD" placeholderTextColor="#A0AAA4" style={styles.searchInput} autoCapitalize="none" />
+      <Pressable onPress={() => onDateChange(new Date().toISOString().slice(0, 10))}><Text style={styles.sectionAction}>Today</Text></Pressable>
+    </View>
+    {!isValidDateInput(date) && <Text style={styles.error}>Enter a valid date in YYYY-MM-DD format.</Text>}
+    <Text style={styles.subtitle}>{rows.filter((row) => row.status === 'PRESENT').length} check-ins · {date || 'Select a date'} (UTC)</Text>
     <SectionTitle title="Today’s activity" />
-    <View style={styles.panel}>{rows.map((row, i) => <View key={row.id} style={[styles.listRow, i > 0 && styles.rowBorder]}>
-      <View style={[styles.roundIcon, { backgroundColor: row.status === 'PRESENT' ? colors.mint : '#FCE9E7' }]}><Feather name={row.status === 'PRESENT' ? 'check' : 'slash'} size={16} color={row.status === 'PRESENT' ? colors.green : colors.red} /></View><View style={styles.rowMain}><Text style={styles.rowTitle}>{row.member.fullName}</Text><Text style={styles.rowSub}>{new Date(row.checkedInAt).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}</Text></View><Text style={row.status === 'PRESENT' ? styles.statusPill : styles.inactiveText}>{row.status === 'PRESENT' ? 'Checked in' : 'Voided'}</Text>
+    <View style={styles.panel}>{rows.map((row, i) => <View key={row.id} style={[styles.activityEntry, i > 0 && styles.rowBorder]}>
+      <View style={styles.activityInfo}>
+        <View style={[styles.roundIcon, { backgroundColor: row.status === 'PRESENT' ? colors.mint : '#FCE9E7' }]}><Feather name={row.status === 'PRESENT' ? 'check' : 'slash'} size={16} color={row.status === 'PRESENT' ? colors.green : colors.red} /></View>
+        <View style={styles.rowMain}>
+          <Text style={styles.rowTitle}>{row.member.fullName}</Text>
+          <Text style={styles.rowSub}>{new Date(row.checkedInAt).toLocaleString('en-IN')} · {row.status === 'PRESENT' ? 'Checked in' : 'Voided'}</Text>
+        </View>
+      </View>
       <View style={styles.rowActions}>
-        <Pressable onPress={() => onEdit(row)} style={styles.rowAction} accessibilityRole="button" accessibilityLabel="Edit attendance time"><Feather name="edit-2" size={14} color={colors.green} /></Pressable>
-        {row.status === 'PRESENT' && <Pressable onPress={() => onVoid(row)} style={styles.rowAction} accessibilityRole="button" accessibilityLabel="Void attendance entry"><Feather name="x" size={15} color={colors.red} /></Pressable>}
+        <IconAction icon="eye" label={`View attendance for ${row.member.fullName}`} onPress={() => Alert.alert(
+          'Attendance details',
+          `Member: ${row.member.fullName}\nChecked in: ${new Date(row.checkedInAt).toLocaleString('en-IN')}\nStatus: ${row.status}`,
+        )} />
+        <IconAction icon="edit-2" label={`Edit attendance for ${row.member.fullName}`} onPress={() => onEdit(row)} />
+        {row.status === 'PRESENT' && <IconAction icon="trash-2" label={`Delete attendance for ${row.member.fullName}`} color={colors.red} onPress={() => onVoid(row)} />}
       </View>
     </View>)}{rows.length === 0 && <Empty label="No check-ins recorded today" />}</View>
-    <SectionTitle title="Quick check-in" />
-    <View style={styles.panel}>{members.filter((m) => m.status === 'ACTIVE' && !checkedMemberIds.has(m.id)).slice(0, 8).map((member, i) => <View key={member.id} style={[styles.listRow, i > 0 && styles.rowBorder]}>
+    {isToday && <><SectionTitle title="Quick check-in" />
+    <View style={styles.panel}>{members.filter((m) => m.status === 'ACTIVE' && !checkedMemberIds.has(m.id)).map((member, i) => <View key={member.id} style={[styles.listRow, i > 0 && styles.rowBorder]}>
       <Avatar name={member.fullName} /><View style={styles.rowMain}><Text style={styles.rowTitle}>{member.fullName}</Text><Text style={styles.rowSub}>{member.phone}</Text></View><Pressable onPress={() => onCheckIn(member.id)} style={styles.checkButton}><Text style={styles.checkButtonText}>Check in</Text></Pressable>
-    </View>)}</View>
+    </View>)}</View></>}
   </>;
 }
 
@@ -648,12 +724,29 @@ function PaymentsScreen({ payments, members, plans, gatewayOrder, onAdd, onEdit,
         <Text style={styles.consentDisabled}>This payment link is {gatewayOrder.status.toLowerCase()}. Create a new link to retry.</Text>
       )}
     </View>}
-    <View style={styles.panel}>{payments.map((payment, i) => <View key={payment.id} style={[styles.listRow, i > 0 && styles.rowBorder]}>
-      <View style={[styles.roundIcon, { backgroundColor: payment.status === 'RECORDED' ? colors.mint : '#FCE9E7' }]}><Feather name={payment.status === 'RECORDED' ? 'arrow-down-left' : 'slash'} size={16} color={payment.status === 'RECORDED' ? colors.green : colors.red} /></View><View style={styles.rowMain}><Text style={styles.rowTitle}>{payment.member.fullName}</Text><Text style={styles.rowSub}>{formatDate(payment.paidAt)} · {payment.status === 'VOID' ? 'Voided' : payment.method.replace('_', ' ')}</Text></View><Text style={[styles.money, payment.status === 'VOID' && styles.inactiveText]}>₹{payment.amount.toLocaleString('en-IN')}</Text>
-      {payment.status === 'RECORDED' && !payment.paymentOrderId && <View style={styles.rowActions}>
-        <Pressable onPress={() => onEdit(payment)} style={styles.rowAction} accessibilityRole="button" accessibilityLabel="Edit payment"><Feather name="edit-2" size={14} color={colors.green} /></Pressable>
-        <Pressable onPress={() => onVoid(payment)} style={styles.rowAction} accessibilityRole="button" accessibilityLabel="Void payment"><Feather name="x" size={15} color={colors.red} /></Pressable>
-      </View>}
+    <View style={styles.panel}>{payments.map((payment, i) => <View key={payment.id} style={[styles.activityEntry, i > 0 && styles.rowBorder]}>
+      <View style={styles.activityInfo}>
+        <View style={[styles.roundIcon, { backgroundColor: payment.status === 'RECORDED' ? colors.mint : '#FCE9E7' }]}><Feather name={payment.status === 'RECORDED' ? 'arrow-down-left' : 'slash'} size={16} color={payment.status === 'RECORDED' ? colors.green : colors.red} /></View>
+        <View style={styles.rowMain}><Text style={styles.rowTitle}>{payment.member.fullName}</Text><Text style={styles.rowSub}>{formatDate(payment.paidAt)} · {payment.status === 'VOID' ? 'Voided' : payment.method.replace('_', ' ')}</Text></View>
+        <Text style={[styles.money, payment.status === 'VOID' && styles.inactiveText]}>₹{payment.amount.toLocaleString('en-IN')}</Text>
+      </View>
+      <View style={styles.rowActions}>
+        <IconAction icon="eye" label={`View payment for ${payment.member.fullName}`} onPress={() => Alert.alert(
+          'Payment details',
+          [
+            `Member: ${payment.member.fullName}`,
+            `Amount: ₹${payment.amount.toLocaleString('en-IN')}`,
+            `Method: ${payment.method.replace('_', ' ')}`,
+            `Date: ${new Date(payment.paidAt).toLocaleString('en-IN')}`,
+            `Status: ${payment.status}`,
+            payment.paymentOrderId ? 'Settled by Razorpay; edits and voiding are locked.' : '',
+          ].filter(Boolean).join('\n'),
+        )} />
+        {payment.status === 'RECORDED' && !payment.paymentOrderId && <>
+          <IconAction icon="edit-2" label={`Edit payment for ${payment.member.fullName}`} onPress={() => onEdit(payment)} />
+          <IconAction icon="trash-2" label={`Delete payment for ${payment.member.fullName}`} color={colors.red} onPress={() => onVoid(payment)} />
+        </>}
+      </View>
     </View>)}{payments.length === 0 && <Empty label="No payments recorded yet" />}</View>
   </>;
 }
@@ -667,24 +760,40 @@ function PlansScreen({ plans, onAdd, onEdit, onToggleStatus }: {
   return <>
     <Text style={styles.eyebrow}>MEMBERSHIPS</Text><Text style={styles.heading}>Plans</Text>
     <View style={styles.sectionHeading}><Text style={styles.sectionTitle}>Your membership plans</Text><Button title="+ Add plan" onPress={onAdd} compact /></View>
-    {plans.map((plan) => <View key={plan.id} style={styles.planCard}><View style={styles.planHeader}><View style={styles.planIcon}><Feather name="layers" size={17} color={colors.green} /></View><Text style={styles.planDuration}>{plan.durationDays} DAYS</Text></View><Text style={styles.planName}>{plan.name}</Text><Text style={styles.rowSub}>{plan.description || 'Flexible gym membership'}</Text><View style={styles.planFooter}><Text style={styles.planPrice}>₹{plan.price.toLocaleString('en-IN')}<Text style={styles.planPer}> / plan</Text></Text><View style={styles.rowActions}><Pressable onPress={() => onEdit(plan)} style={styles.rowAction} accessibilityRole="button" accessibilityLabel={`Edit ${plan.name}`}><Feather name="edit-2" size={14} color={colors.green} /></Pressable><Pressable onPress={() => onToggleStatus(plan)} style={styles.rowAction} accessibilityRole="button" accessibilityLabel={plan.isActive ? `Archive ${plan.name}` : `Reactivate ${plan.name}`}><Feather name={plan.isActive ? 'archive' : 'rotate-ccw'} size={14} color={plan.isActive ? colors.red : colors.green} /></Pressable><Text style={plan.isActive ? styles.activeText : styles.inactiveText}>{plan.isActive ? 'Active' : 'Inactive'}</Text></View></View></View>)}
+    {plans.map((plan) => <View key={plan.id} style={styles.planCard}><View style={styles.planHeader}><View style={styles.planIcon}><Feather name="layers" size={17} color={colors.green} /></View><Text style={styles.planDuration}>{plan.durationDays} DAYS</Text></View><Text style={styles.planName}>{plan.name}</Text><Text style={styles.rowSub}>{plan.description || 'Flexible gym membership'}</Text><View style={styles.planFooter}><Text style={styles.planPrice}>₹{plan.price.toLocaleString('en-IN')}<Text style={styles.planPer}> / plan</Text></Text><View style={styles.rowActions}>
+      <IconAction icon="eye" label={`View ${plan.name}`} onPress={() => Alert.alert(
+        plan.name,
+        `Duration: ${plan.durationDays} days\nPrice: ₹${plan.price.toLocaleString('en-IN')}\nDescription: ${plan.description || 'Flexible gym membership'}\nStatus: ${plan.isActive ? 'Active' : 'Archived'}`,
+      )} />
+      <IconAction icon="edit-2" label={`Edit ${plan.name}`} onPress={() => onEdit(plan)} />
+      <IconAction
+        icon={plan.isActive ? 'trash-2' : 'rotate-ccw'}
+        label={plan.isActive ? `Delete ${plan.name}` : `Reactivate ${plan.name}`}
+        color={plan.isActive ? colors.red : colors.green}
+        onPress={() => onToggleStatus(plan)}
+      />
+      <Text style={plan.isActive ? styles.activeText : styles.inactiveText}>{plan.isActive ? 'Active' : 'Inactive'}</Text>
+    </View></View></View>)}
     {plans.length === 0 && <View style={styles.panel}><Empty label="Create a plan to start memberships" /></View>}
   </>;
 }
 
-function EntryModal({ visible, type, form, setForm, members, plans, consent, setConsent, gymName, onClose, onSubmit }: {
+function EntryModal({ visible, type, form, setForm, members, plans, consent, setConsent, gymName, saving, onClose, onSubmit }: {
   visible: boolean;
   type: 'member' | 'editMember' | 'plan' | 'editPlan' | 'payment' | 'editPayment' | 'onlinePayment' | 'editAttendance' | null;
   form: Record<string, string>;
   setForm: (v: Record<string, string>) => void; members: Member[]; plans: Plan[]; consent: boolean;
-  setConsent: (v: boolean) => void; gymName: string; onClose: () => void; onSubmit: () => void;
+  setConsent: (v: boolean) => void; gymName: string; saving: boolean; onClose: () => void; onSubmit: () => void;
 }) {
   const [memberIndex, setMemberIndex] = useState(0);
   const [paymentMethod, setPaymentMethod] = useState<Payment['method']>('UPI');
   useEffect(() => {
-    if (type === 'payment' && members.length) setForm({ memberId: members[0].id, amount: '' });
-    if (type === 'onlinePayment') {
+    if (type === 'payment' && members.length && !form.memberId) {
+      setForm({ memberId: members[0].id, amount: '' });
+    }
+    if (type === 'onlinePayment' && (!form.memberId || !form.planId)) {
       setForm({
+        ...form,
         memberId: members.find((member) => member.status === 'ACTIVE')?.id ?? '',
         planId: plans.find((plan) => plan.isActive)?.id ?? '',
       });
@@ -692,7 +801,9 @@ function EntryModal({ visible, type, form, setForm, members, plans, consent, set
     if (type === 'editPayment' && form.method) setPaymentMethod(form.method as Payment['method']);
     setMemberIndex(0);
     if (type !== 'editPayment') setPaymentMethod('UPI');
-  }, [type, members, plans, setForm, form.method]);
+  // The form is initialized when its modal opens, not when each form field changes.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [type]);
   const title = type === 'member' ? 'Add member'
     : type === 'editMember' ? 'Edit member'
       : type === 'plan' ? 'Create a plan'
@@ -714,6 +825,14 @@ function EntryModal({ visible, type, form, setForm, members, plans, consent, set
             <View style={styles.methods}>{plans.filter((plan) => plan.isActive).map((plan) => <Pressable key={plan.id} onPress={() => setForm({ ...form, planId: form.planId === plan.id ? '' : plan.id, paidAmount: form.planId === plan.id ? '' : String(plan.price), paymentMethod: 'UPI' })} style={[styles.choice, form.planId === plan.id && styles.choiceActive]}><Text style={[styles.choiceText, form.planId === plan.id && styles.choiceTextActive]}>{plan.name} · ₹{plan.price}</Text></Pressable>)}</View>
             {!!form.planId && <>
               <Field label="Amount paid (optional)" value={form.paidAmount ?? ''} onChangeText={(v) => setForm({ ...form, paidAmount: v })} keyboardType="decimal-pad" />
+              {!!form.paidAmount && <>
+                <Text style={styles.fieldLabel}>PAYMENT METHOD</Text>
+                <View style={styles.methods}>{(['UPI', 'CASH', 'CARD', 'BANK_TRANSFER'] as Payment['method'][]).map((method) => (
+                  <Pressable key={method} onPress={() => setForm({ ...form, paymentMethod: method })} style={[styles.choice, (form.paymentMethod || 'UPI') === method && styles.choiceActive]}>
+                    <Text style={[styles.choiceText, (form.paymentMethod || 'UPI') === method && styles.choiceTextActive]}>{method.replace('_', ' ')}</Text>
+                  </Pressable>
+                ))}</View>
+              </>}
               <Text style={styles.helper}>An active membership starts today. Leave payment blank if it will be recorded later.</Text>
             </>}
           </>}
@@ -758,7 +877,7 @@ function EntryModal({ visible, type, form, setForm, members, plans, consent, set
         </>}
         {type === 'editAttendance' && <Field label="Check-in time (ISO date/time)" value={form.checkedInAt ?? ''} onChangeText={(v) => setForm({ ...form, checkedInAt: v })} />}
         <Button
-          title={type === 'member' ? 'Save member'
+          title={saving ? 'Saving…' : type === 'member' ? 'Save member'
             : type === 'editMember' ? 'Update member'
               : type === 'plan' ? 'Save plan'
                 : type === 'editPlan' ? 'Update plan'
@@ -767,8 +886,194 @@ function EntryModal({ visible, type, form, setForm, members, plans, consent, set
                       : type === 'editAttendance' ? 'Update check-in'
                         : 'Save payment'}
           onPress={onSubmit}
-          disabled={type === 'onlinePayment' && (!form.memberId || !form.planId)}
+          disabled={saving || (type === 'onlinePayment' && (!form.memberId || !form.planId))}
         />
+      </View>
+    </KeyboardAvoidingView>
+  </Modal>;
+}
+
+function MembershipModal({ member, plans, onClose, onError, onSaved }: {
+  member: Member | null;
+  plans: Plan[];
+  onClose: () => void;
+  onError: (error: unknown) => void;
+  onSaved: () => Promise<void>;
+}) {
+  const [memberships, setMemberships] = useState<Membership[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [editing, setEditing] = useState<Membership | null>(null);
+  const [form, setForm] = useState<Record<string, string>>({});
+  const [paymentMethod, setPaymentMethod] = useState<Payment['method']>('UPI');
+  const mutationLock = useRef(false);
+  const activePlans = plans.filter((plan) => plan.isActive);
+
+  useEffect(() => {
+    if (!member) return;
+    let active = true;
+    setMemberships([]);
+    setForm({});
+    setEditing(null);
+    setLoading(true);
+    api.memberships(member.id)
+      .then((result) => { if (active) setMemberships(result); })
+      .catch((error: unknown) => { if (active) onError(error); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [member?.id]);
+
+  const reloadMemberships = async () => {
+    if (!member) return;
+    setMemberships(await api.memberships(member.id));
+  };
+
+  const saveMembership = async () => {
+    if (!member || mutationLock.current) return;
+    mutationLock.current = true;
+    setSaving(true);
+    try {
+      if (editing) {
+        await api.updateMembership(editing.id, {
+          ...(form.planId ? { planId: form.planId } : {}),
+          startDate: form.startDate,
+          endDate: form.endDate,
+        });
+      } else {
+        if (!form.planId) throw new Error('Choose an active plan.');
+        await api.createMembership(member.id, {
+          planId: form.planId,
+          ...(form.paidAmount ? { paidAmount: Number(form.paidAmount), paymentMethod } : {}),
+        });
+      }
+      setEditing(null);
+      setForm({});
+      setPaymentMethod('UPI');
+      await reloadMemberships();
+      await onSaved();
+    } catch (error) {
+      onError(error);
+    } finally {
+      mutationLock.current = false;
+      setSaving(false);
+    }
+  };
+
+  const editMembership = (membership: Membership) => {
+    setEditing(membership);
+    setForm({
+      startDate: toDateInput(membership.startDate),
+      endDate: toDateInput(membership.endDate),
+    });
+  };
+
+  const renewMembership = (membership: Membership) => {
+    setEditing(null);
+    setForm({
+      planId: activePlans.some((plan) => plan.id === membership.planId) ? membership.planId : '',
+    });
+  };
+
+  const changeMembershipStatus = (membership: Membership) => {
+    const reactivate = membership.status === 'CANCELLED';
+    Alert.alert(
+      reactivate ? 'Reactivate membership?' : 'Cancel membership?',
+      reactivate
+        ? 'This membership will be active again for its saved dates.'
+        : 'The membership record will be kept in history.',
+      [
+        { text: 'Keep', style: 'cancel' },
+        {
+          text: reactivate ? 'Reactivate' : 'Cancel membership',
+          style: reactivate ? 'default' : 'destructive',
+          onPress: () => {
+            const action = reactivate
+              ? api.updateMembership(membership.id, { status: 'ACTIVE' })
+              : api.cancelMembership(membership.id);
+            void action
+              .then(async () => { await reloadMemberships(); await onSaved(); })
+              .catch(onError);
+          },
+        },
+      ],
+    );
+  };
+
+  return <Modal visible={member !== null} transparent animationType="slide" onRequestClose={onClose}>
+    <KeyboardAvoidingView style={styles.modalShade} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <View style={[styles.modalCard, { maxHeight: '90%' }]}>
+        <ScrollView keyboardShouldPersistTaps="handled">
+          <View style={styles.modalHeader}>
+            <Text style={styles.title}>Memberships · {member?.fullName}</Text>
+            <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel="Close memberships">
+              <Feather name="x" size={22} color={colors.muted} />
+            </Pressable>
+          </View>
+          {loading ? <ActivityIndicator color={colors.green} /> : memberships.length === 0
+            ? <Empty label="No memberships yet" />
+            : <View style={styles.panel}>{memberships.map((membership, index) => {
+              const expired = membership.status === 'EXPIRED'
+                || (membership.status === 'CANCELLED' && toDateInput(membership.endDate) < new Date().toISOString().slice(0, 10));
+              const canReactivate = membership.status === 'CANCELLED' && !expired;
+              return <View key={membership.id} style={[styles.listRow, index > 0 && styles.rowBorder]}>
+                <View style={styles.rowMain}>
+                  <Text style={styles.rowTitle}>{membership.plan.name}</Text>
+                  <Text style={styles.rowSub}>
+                    {formatMembershipDate(membership.startDate)} – {formatMembershipDate(membership.endDate)} · {membership.status.toLowerCase()}
+                  </Text>
+                </View>
+                <View style={styles.rowActions}>
+                  {expired && <Pressable onPress={() => renewMembership(membership)} style={styles.checkButton}>
+                    <Text style={styles.checkButtonText}>Renew</Text>
+                  </Pressable>}
+                  <Pressable onPress={() => editMembership(membership)} style={styles.rowAction} accessibilityRole="button" accessibilityLabel={`Edit ${membership.plan.name} membership`}>
+                    <Feather name="edit-2" size={14} color={colors.green} />
+                  </Pressable>
+                  {membership.status === 'ACTIVE' && <Pressable onPress={() => changeMembershipStatus(membership)} style={styles.rowAction} accessibilityRole="button" accessibilityLabel="Cancel membership">
+                    <Feather name="x" size={15} color={colors.red} />
+                  </Pressable>}
+                  {canReactivate && <Pressable onPress={() => changeMembershipStatus(membership)} style={styles.rowAction} accessibilityRole="button" accessibilityLabel="Reactivate membership">
+                    <Feather name="rotate-ccw" size={15} color={colors.green} />
+                  </Pressable>}
+                </View>
+              </View>;
+            })}</View>}
+
+          <SectionTitle title={editing ? 'Edit membership' : 'Add or renew membership'} />
+          {member?.status !== 'ACTIVE' && !editing
+            ? <Empty label="Reactivate this member before assigning a membership." />
+            : activePlans.length === 0 && !editing
+              ? <Empty label="Create an active plan before assigning a membership." />
+              : <>
+                <Text style={styles.fieldLabel}>PLAN</Text>
+                <View style={styles.methods}>{activePlans.map((plan) => (
+                  <Pressable key={plan.id} onPress={() => setForm({ ...form, planId: plan.id })} style={[styles.choice, form.planId === plan.id && styles.choiceActive]}>
+                    <Text style={[styles.choiceText, form.planId === plan.id && styles.choiceTextActive]}>{plan.name} · ₹{plan.price.toLocaleString('en-IN')}</Text>
+                  </Pressable>
+                ))}</View>
+                {editing ? <>
+                  <Text style={styles.helper}>Leave the plan unchanged by not selecting another plan.</Text>
+                  <Field label="Start date (YYYY-MM-DD)" value={form.startDate ?? ''} onChangeText={(value) => setForm({ ...form, startDate: value })} placeholder="YYYY-MM-DD" autoCapitalize="none" />
+                  <Field label="End date (YYYY-MM-DD)" value={form.endDate ?? ''} onChangeText={(value) => setForm({ ...form, endDate: value })} placeholder="YYYY-MM-DD" autoCapitalize="none" />
+                </> : <>
+                  <Text style={styles.helper}>Renewals begin after the current active membership ends.</Text>
+                  <Field label="Amount paid (optional)" value={form.paidAmount ?? ''} onChangeText={(value) => setForm({ ...form, paidAmount: value })} keyboardType="decimal-pad" />
+                  {!!form.paidAmount && <View style={styles.methods}>{(['UPI', 'CASH', 'CARD', 'BANK_TRANSFER'] as Payment['method'][]).map((method) => (
+                    <Pressable key={method} onPress={() => setPaymentMethod(method)} style={[styles.choice, paymentMethod === method && styles.choiceActive]}>
+                      <Text style={[styles.choiceText, paymentMethod === method && styles.choiceTextActive]}>{method.replace('_', ' ')}</Text>
+                    </Pressable>
+                  ))}</View>}
+                </>}
+                <Button
+                  title={saving ? 'Saving…' : editing ? 'Save membership' : 'Add membership'}
+                  onPress={() => { void saveMembership(); }}
+                  disabled={saving || (!editing && !form.planId)}
+                />
+                {editing && <Pressable onPress={() => { setEditing(null); setForm({}); }}>
+                  <Text style={styles.switchAuth}>Cancel editing</Text>
+                </Pressable>}
+              </>}
+        </ScrollView>
       </View>
     </KeyboardAvoidingView>
   </Modal>;
@@ -781,6 +1086,25 @@ function Field(props: React.ComponentProps<typeof TextInput> & { label: string }
 
 function Button({ title, onPress, compact = false, disabled = false }: { title: string; onPress: () => void; compact?: boolean; disabled?: boolean }) {
   return <Pressable disabled={disabled} onPress={onPress} style={[styles.button, compact && styles.buttonCompact, disabled && styles.buttonDisabled]}><Text style={[styles.buttonText, compact && styles.buttonTextCompact]}>{title}</Text></Pressable>;
+}
+
+function IconAction({ icon, label, onPress, color = colors.green }: {
+  icon: keyof typeof Feather.glyphMap;
+  label: string;
+  onPress: () => void;
+  color?: string;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      style={styles.rowAction}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      hitSlop={4}
+    >
+      <Feather name={icon} size={15} color={color} />
+    </Pressable>
+  );
 }
 
 function Metric({ icon, label, value, accent = false }: { icon: keyof typeof Feather.glyphMap; label: string; value: number; accent?: boolean }) {
@@ -798,6 +1122,21 @@ function formatDate(value?: string) { return value ? new Date(value).toLocaleDat
 function toLocalDateTimeInput(value: string) {
   const date = new Date(value);
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+function toDateInput(value: string) {
+  return new Date(value).toISOString().slice(0, 10);
+}
+function isValidDateInput(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+function formatMembershipDate(value: string) {
+  return new Date(value).toLocaleDateString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'UTC',
+  });
 }
 function errorMessage(error: unknown) { return error instanceof Error ? error.message : 'Something went wrong.'; }
 
@@ -848,6 +1187,11 @@ const styles = StyleSheet.create({
   sectionAction: { color: colors.green, fontSize: 12, fontWeight: '700' },
   panel: { backgroundColor: colors.white, borderWidth: 1, borderColor: colors.line, borderRadius: 16, paddingHorizontal: 14 },
   listRow: { flexDirection: 'row', alignItems: 'center', minHeight: 65, gap: 11, paddingVertical: 10 },
+  memberEntry: { paddingVertical: 12 },
+  memberInfo: { flexDirection: 'row', alignItems: 'center', gap: 11 },
+  memberActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 5, marginTop: 9 },
+  activityEntry: { paddingVertical: 12, gap: 8 },
+  activityInfo: { flexDirection: 'row', alignItems: 'center', gap: 11 },
   rowBorder: { borderTopWidth: 1, borderTopColor: colors.line },
   avatarMember: { width: 38, height: 38, borderRadius: 14, backgroundColor: '#F0EADF', alignItems: 'center', justifyContent: 'center' },
   avatarMemberText: { color: '#795B38', fontSize: 11, fontWeight: '800' },

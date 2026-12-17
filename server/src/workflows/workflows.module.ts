@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { AttendanceController } from './attendance.controller';
 import { DashboardController } from './dashboard.controller';
 import { MembersController } from './members.controller';
+import { MembershipsController } from './memberships.controller';
 import { PaymentsController } from './payments.controller';
 import { PlansController } from './plans.controller';
 import { WorkflowsService } from './workflows.service';
@@ -13,6 +14,7 @@ import { WhatsAppService } from '../integrations/whatsapp.service';
 @Module({
   controllers: [
     MembersController,
+    MembershipsController,
     PlansController,
     PaymentsController,
     AttendanceController,
