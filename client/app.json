@@ -1,0 +1,19 @@
+{
+  "expo": {
+    "name": "FitFlow",
+    "slug": "fitflow",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "android": {
+      "package": "com.fitflow.gym",
+      "adaptiveIcon": {
+        "backgroundColor": "#0B1E1A"
+      }
+    },
+    "plugins": [
+      "expo-secure-store"
+    ]
+  }
+}

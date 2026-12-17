@@ -1,0 +1,105 @@
+import { Body, Controller, Delete, Get, Patch, Post, Query, Req, UseGuards, Param } from '@nestjs/common';
+import { IsBoolean, IsEmail, IsIn, IsNumber, IsOptional, IsString, Min, MinLength } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
+import { AuthGuard } from '@nestjs/passport';
+import { Request } from 'express';
+import { AuthUser } from '../auth/jwt.strategy';
+import { WorkflowsService } from './workflows.service';
+
+const PAYMENT_METHODS = ['CASH', 'UPI', 'CARD', 'BANK_TRANSFER', 'NET_BANKING', 'WALLET', 'EMI', 'OTHER'] as const;
+
+class CreateMemberDto {
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsString()
+  @MinLength(2)
+  fullName!: string;
+
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsString()
+  @MinLength(7)
+  phone!: string;
+
+  @IsOptional()
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsEmail()
+  email?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  whatsappConsent?: boolean;
+
+  @IsOptional()
+  @IsString()
+  planId?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0.01)
+  paidAmount?: number;
+
+  @IsOptional()
+  @IsIn(PAYMENT_METHODS)
+  paymentMethod?: string;
+}
+
+class WhatsAppConsentDto {
+  @IsBoolean()
+  enabled!: boolean;
+}
+
+class UpdateMemberDto {
+  @IsOptional()
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsString()
+  @MinLength(2)
+  fullName?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsString()
+  @MinLength(7)
+  phone?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsEmail()
+  email?: string | null;
+
+  @IsOptional()
+  @IsIn(['ACTIVE', 'INACTIVE'])
+  status?: string;
+}
+
+type AuthRequest = Request & { user: AuthUser };
+
+@Controller('members')
+@UseGuards(AuthGuard('jwt'))
+export class MembersController {
+  constructor(private readonly workflows: WorkflowsService) {}
+
+  @Get()
+  list(@Req() req: AuthRequest, @Query('search') search?: string) {
+    return this.workflows.members(req.user.gymId, search);
+  }
+
+  @Post()
+  create(@Req() req: AuthRequest, @Body() body: CreateMemberDto) {
+    return this.workflows.createMember(req.user.gymId, body);
+  }
+
+  @Patch(':id')
+  update(@Req() req: AuthRequest, @Param('id') memberId: string, @Body() body: UpdateMemberDto) {
+    return this.workflows.updateMember(req.user.gymId, memberId, body);
+  }
+
+  @Delete(':id')
+  deactivate(@Req() req: AuthRequest, @Param('id') memberId: string) {
+    return this.workflows.deactivateMember(req.user.gymId, memberId);
+  }
+
+  @Patch(':id/whatsapp-consent')
+  setWhatsAppConsent(@Req() req: AuthRequest, @Param('id') memberId: string, @Body() body: WhatsAppConsentDto) {
+    return this.workflows.setWhatsAppConsent(req.user.gymId, memberId, body.enabled);
+  }
+}

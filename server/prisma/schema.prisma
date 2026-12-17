@@ -1,0 +1,174 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Gym {
+  id               String            @id @default(cuid())
+  name             String
+  createdAt        DateTime          @default(now())
+  owner            User?
+  members          Member[]
+  plans            Plan[]
+  payments         Payment[]
+  attendance       Attendance[]
+  memberships      Membership[]
+  paymentOrders    PaymentOrder[]
+  whatsappMessages WhatsAppMessage[]
+}
+
+model User {
+  id           String   @id @default(cuid())
+  gymId        String   @unique
+  fullName     String
+  email        String   @unique
+  passwordHash String
+  createdAt    DateTime @default(now())
+  gym          Gym      @relation(fields: [gymId], references: [id], onDelete: Cascade)
+}
+
+model Member {
+  id               String            @id @default(cuid())
+  gymId            String
+  fullName         String
+  phone            String
+  email            String?
+  status           String            @default("ACTIVE")
+  whatsappConsent  Boolean           @default(false)
+  notes            String?
+  joinedAt         DateTime          @default(now())
+  createdAt        DateTime          @default(now())
+  gym              Gym               @relation(fields: [gymId], references: [id], onDelete: Cascade)
+  memberships      Membership[]
+  payments         Payment[]
+  attendance       Attendance[]
+  paymentOrders    PaymentOrder[]
+  whatsappMessages WhatsAppMessage[]
+
+  @@index([gymId, fullName])
+  @@index([gymId, phone])
+}
+
+model Plan {
+  id            String         @id @default(cuid())
+  gymId         String
+  name          String
+  description   String?
+  durationDays  Int
+  price         Decimal
+  isActive      Boolean        @default(true)
+  createdAt     DateTime       @default(now())
+  gym           Gym            @relation(fields: [gymId], references: [id], onDelete: Cascade)
+  memberships   Membership[]
+  paymentOrders PaymentOrder[]
+
+  @@unique([gymId, name])
+}
+
+model Membership {
+  id        String     @id @default(cuid())
+  gymId     String
+  memberId  String
+  planId    String
+  startDate DateTime   @default(now())
+  endDate   DateTime
+  status    String     @default("ACTIVE")
+  createdAt DateTime   @default(now())
+  gym       Gym        @relation(fields: [gymId], references: [id], onDelete: Cascade)
+  member    Member     @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  plan      Plan       @relation(fields: [planId], references: [id], onDelete: Restrict)
+  payments  Payment[]
+
+  @@index([gymId, endDate, status])
+  @@index([memberId, startDate])
+}
+
+model Payment {
+  id             String        @id @default(cuid())
+  gymId          String
+  memberId       String
+  membershipId   String?
+  paymentOrderId String?       @unique
+  amount         Decimal
+  method         String
+  status         String        @default("RECORDED")
+  voidedAt       DateTime?
+  paidAt         DateTime      @default(now())
+  createdAt      DateTime      @default(now())
+  gym            Gym           @relation(fields: [gymId], references: [id], onDelete: Cascade)
+  member         Member        @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  membership     Membership?   @relation(fields: [membershipId], references: [id], onDelete: SetNull)
+  paymentOrder   PaymentOrder? @relation(fields: [paymentOrderId], references: [id], onDelete: SetNull)
+
+  @@index([gymId, paidAt])
+}
+
+model PaymentOrder {
+  id                String    @id @default(cuid())
+  gymId             String
+  memberId          String
+  planId            String
+  referenceId       String    @unique
+  providerLinkId    String?   @unique
+  checkoutUrl       String?
+  providerPaymentId String?   @unique
+  providerMethod    String?
+  amount            Decimal
+  currency          String    @default("INR")
+  status            String    @default("PENDING")
+  failureReason     String?
+  paidAt            DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  gym               Gym       @relation(fields: [gymId], references: [id], onDelete: Cascade)
+  member            Member    @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  plan              Plan      @relation(fields: [planId], references: [id], onDelete: Restrict)
+  payment           Payment?
+
+  @@index([gymId, status, createdAt])
+  @@index([memberId, createdAt])
+}
+
+model WhatsAppMessage {
+  id                String    @id @default(cuid())
+  gymId             String
+  memberId          String
+  type              String
+  dedupeKey         String    @unique
+  recipient         String
+  templateName      String
+  languageCode      String    @default("en")
+  parameters        String
+  status            String    @default("PENDING")
+  attempts          Int       @default(0)
+  nextAttemptAt     DateTime  @default(now())
+  providerMessageId String?
+  lastError         String?
+  sentAt            DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  gym               Gym       @relation(fields: [gymId], references: [id], onDelete: Cascade)
+  member            Member    @relation(fields: [memberId], references: [id], onDelete: Cascade)
+
+  @@index([status, nextAttemptAt])
+  @@index([gymId, createdAt])
+}
+
+model Attendance {
+  id          String   @id @default(cuid())
+  gymId       String
+  memberId    String
+  date        DateTime
+  status      String   @default("PRESENT")
+  voidedAt    DateTime?
+  checkedInAt DateTime @default(now())
+  gym         Gym      @relation(fields: [gymId], references: [id], onDelete: Cascade)
+  member      Member   @relation(fields: [memberId], references: [id], onDelete: Cascade)
+
+  @@unique([memberId, date])
+  @@index([gymId, date])
+}
