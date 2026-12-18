@@ -16,6 +16,7 @@ model Gym {
   plans       Plan[]
   payments    Payment[]
   memberships Membership[]
+  invoices    Invoice[]
 }
 
 model User {
@@ -35,12 +36,14 @@ model Member {
   phone       String
   email       String?
   status      String       @default("ACTIVE")
+  whatsappConsent Boolean  @default(false)
   notes       String?
   joinedAt    DateTime     @default(now())
   createdAt   DateTime     @default(now())
   gym         Gym          @relation(fields: [gymId], references: [id], onDelete: Cascade)
   memberships Membership[]
   payments    Payment[]
+  invoices    Invoice[]
 
   @@index([gymId, fullName])
   @@index([gymId, phone])
@@ -74,6 +77,7 @@ model Membership {
   member    Member    @relation(fields: [memberId], references: [id], onDelete: Cascade)
   plan      Plan      @relation(fields: [planId], references: [id], onDelete: Restrict)
   payments  Payment[]
+  invoice   Invoice?
 
   @@index([gymId, endDate, status])
   @@index([memberId, startDate])
@@ -82,17 +86,58 @@ model Membership {
 model Payment {
   id           String      @id @default(cuid())
   gymId        String
-  memberId     String
+  memberId     String?
   membershipId String?
+  invoiceId    String?
   amount       Decimal
   method       String
   status       String      @default("RECORDED")
   voidedAt     DateTime?
   paidAt       DateTime    @default(now())
   createdAt    DateTime    @default(now())
+  memberName   String?
+  transactionReference String?
+  notes        String?
+  isAdvance    Boolean     @default(false)
+  idempotencyKey String?   @unique
+  gateway      String?
+  gatewayOrderId String?   @unique
+  gatewayPaymentId String? @unique
   gym          Gym         @relation(fields: [gymId], references: [id], onDelete: Cascade)
-  member       Member      @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  member       Member?     @relation(fields: [memberId], references: [id], onDelete: SetNull)
   membership   Membership? @relation(fields: [membershipId], references: [id], onDelete: SetNull)
+  invoice      Invoice?    @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+  refunds      Refund[]
 
   @@index([gymId, paidAt])
+  @@index([gymId, status, paidAt])
+}
+
+model Invoice {
+  id           String       @id @default(cuid())
+  gymId        String
+  memberId     String
+  membershipId String       @unique
+  amount       Decimal
+  dueDate      DateTime
+  createdAt    DateTime     @default(now())
+  gym          Gym          @relation(fields: [gymId], references: [id], onDelete: Cascade)
+  member       Member       @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  membership   Membership   @relation(fields: [membershipId], references: [id], onDelete: Cascade)
+  payments     Payment[]
+
+  @@index([gymId, dueDate])
+  @@index([memberId, dueDate])
+}
+
+model Refund {
+  id          String   @id @default(cuid())
+  paymentId   String
+  amount      Decimal
+  reason      String?
+  reference   String?
+  createdAt   DateTime @default(now())
+  payment     Payment  @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  @@index([paymentId, createdAt])
 }

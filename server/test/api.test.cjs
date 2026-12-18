@@ -160,6 +160,15 @@ test('serves authenticated gym workflows with tenant isolation', async (t) => {
   assert.equal((await (await request(baseUrl, `/members/${member.id}/memberships`, {
     token: owner.token,
   })).json()).length, 2);
+  const pendingInvoicesResponse = await request(baseUrl, '/payments/pending', {
+    token: owner.token,
+  });
+  assert.equal(pendingInvoicesResponse.status, 200);
+  const pendingInvoices = await pendingInvoicesResponse.json();
+  const renewedInvoice = pendingInvoices.find((invoice) => invoice.membershipId === renewedMembership.id);
+  assert.equal(renewedInvoice.totalFee, 1199);
+  assert.equal(renewedInvoice.paidAmount, 75);
+  assert.equal(renewedInvoice.balance, 1124);
 
   const adjustedEndDate = new Date(new Date(renewedMembership.endDate).getTime() + 86_400_000);
   const adjustedMembershipResponse = await request(baseUrl, `/memberships/${renewedMembership.id}`, {
@@ -203,17 +212,69 @@ test('serves authenticated gym workflows with tenant isolation', async (t) => {
   const paymentResponse = await request(baseUrl, '/payments', {
     method: 'POST',
     token: owner.token,
-    body: { memberId: member.id, amount: 125, method: 'CASH' },
+    body: {
+      memberId: member.id,
+      invoiceId: renewedInvoice.id,
+      amount: 125,
+      method: 'CASH',
+      idempotencyKey: 'fitflow-test-payment-1',
+    },
   });
   assert.equal(paymentResponse.status, 201);
   const payment = await paymentResponse.json();
   assert.equal(payment.amount, 125);
+  assert.equal(payment.invoiceId, renewedInvoice.id);
+  const paymentRetry = await request(baseUrl, '/payments', {
+    method: 'POST',
+    token: owner.token,
+    body: {
+      memberId: member.id,
+      invoiceId: renewedInvoice.id,
+      amount: 125,
+      method: 'CASH',
+      idempotencyKey: 'fitflow-test-payment-1',
+    },
+  });
+  assert.equal((await paymentRetry.json()).id, payment.id);
+  const historyResponse = await request(baseUrl, '/payments/history?search=Asha&limit=2', {
+    token: owner.token,
+  });
+  assert.equal(historyResponse.status, 200);
+  const history = await historyResponse.json();
+  assert.equal(history.total, 3);
+  assert.equal(history.data.length, 2);
   const updatedPayment = await request(baseUrl, `/payments/${payment.id}`, {
     method: 'PATCH',
     token: owner.token,
     body: { amount: 150, method: 'UPI' },
   });
   assert.equal((await updatedPayment.json()).amount, 150);
+  const receiptResponse = await request(baseUrl, `/payments/${payment.id}/receipt`, {
+    token: owner.token,
+  });
+  assert.equal(receiptResponse.status, 200);
+  const receipt = await receiptResponse.json();
+  assert.equal(receipt.payment.amount, 150);
+  assert.equal(receipt.remainingBalance, 974);
+  const statsResponse = await request(baseUrl, '/payments/stats', { token: owner.token });
+  assert.equal((await statsResponse.json()).totalCollected, 1224);
+  const refundResponse = await request(baseUrl, `/payments/${payment.id}/refunds`, {
+    method: 'POST',
+    token: owner.token,
+    body: { amount: 25, reason: 'Test partial refund' },
+  });
+  assert.equal(refundResponse.status, 201);
+  const refunded = await refundResponse.json();
+  assert.equal(refunded.refundedAmount, 25);
+  assert.equal((await request(baseUrl, `/payments/${payment.id}/refunds`, {
+    method: 'POST',
+    token: owner.token,
+    body: { amount: 200, reason: 'Too much' },
+  })).status, 400);
+  const refundedHistory = await request(baseUrl, '/payments/history?status=REFUNDED', {
+    token: owner.token,
+  });
+  assert.equal((await refundedHistory.json()).total, 1);
   const voidedPayment = await request(baseUrl, `/payments/${payment.id}`, {
     method: 'DELETE',
     token: owner.token,
@@ -270,6 +331,23 @@ test('serves authenticated gym workflows with tenant isolation', async (t) => {
   assert.deepEqual(await (await request(baseUrl, '/payments', {
     token: otherOwner.token,
   })).json(), []);
+  assert.equal((await request(baseUrl, `/members/${member.id}/permanent`, {
+    method: 'DELETE',
+    token: otherOwner.token,
+  })).status, 404);
+  const permanentDelete = await request(baseUrl, `/members/${member.id}/permanent`, {
+    method: 'DELETE',
+    token: owner.token,
+  });
+  assert.equal(permanentDelete.status, 200);
+  const remainingMembers = await (await request(baseUrl, '/members', { token: owner.token })).json();
+  assert.equal(remainingMembers.length, 0);
+  const retainedPayments = await (await request(baseUrl, '/payments', {
+    token: owner.token,
+  })).json();
+  assert.equal(retainedPayments.length, 3);
+  assert.equal(retainedPayments.filter((item) => item.member.fullName === 'Asha Member').length, 1);
+  assert.equal(retainedPayments.filter((item) => item.member.fullName === 'Asha Updated').length, 2);
 });
 
 async function register(baseUrl, suffix, credentials = {}) {

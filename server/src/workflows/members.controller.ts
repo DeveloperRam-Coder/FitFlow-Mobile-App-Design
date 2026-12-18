@@ -1,5 +1,5 @@
 import { Body, Controller, Delete, Get, Patch, Post, Query, Req, UseGuards, Param } from '@nestjs/common';
-import { IsEmail, IsIn, IsNumber, IsOptional, IsString, Min, MinLength } from 'class-validator';
+import { IsBoolean, IsEmail, IsIn, IsNumber, IsOptional, IsString, Min, MinLength } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { AuthGuard } from '@nestjs/passport';
 import { Request } from 'express';
@@ -23,6 +23,10 @@ class CreateMemberDto {
   @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsEmail()
   email?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  whatsappConsent?: boolean;
 
   @IsOptional()
   @IsString()
@@ -56,6 +60,10 @@ class UpdateMemberDto {
   @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsEmail()
   email?: string | null;
+
+  @IsOptional()
+  @IsBoolean()
+  whatsappConsent?: boolean;
 
   @IsOptional()
   @IsIn(['ACTIVE', 'INACTIVE'])
@@ -112,6 +120,11 @@ export class MembersController {
     @Body() body: CreateMembershipDto,
   ) {
     return this.workflows.createMembership(req.user.gymId, memberId, body);
+  }
+
+  @Delete(':id/permanent')
+  permanentlyDelete(@Req() req: AuthRequest, @Param('id') memberId: string) {
+    return this.workflows.permanentlyDeleteMember(req.user.gymId, memberId);
   }
 
   @Delete(':id')
