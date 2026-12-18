@@ -18,11 +18,6 @@ test('serves authenticated gym workflows with tenant isolation', async (t) => {
     DATABASE_URL: databaseUrl,
     JWT_SECRET: `integration-test-${randomBytes(32).toString('hex')}`,
     PORT: String(port),
-    RAZORPAY_KEY_ID: '',
-    RAZORPAY_KEY_SECRET: '',
-    RAZORPAY_WEBHOOK_SECRET: '',
-    WHATSAPP_ACCESS_TOKEN: '',
-    WHATSAPP_PHONE_NUMBER_ID: '',
   };
   let server;
   let output = '';
@@ -192,12 +187,6 @@ test('serves authenticated gym workflows with tenant isolation', async (t) => {
   const searchedMembers = await request(baseUrl, '/members?search=987654', { token: owner.token });
   assert.equal((await searchedMembers.json())[0].id, member.id);
 
-  const consent = await request(baseUrl, `/members/${member.id}/whatsapp-consent`, {
-    method: 'PATCH',
-    token: owner.token,
-    body: { enabled: true },
-  });
-  assert.equal((await consent.json()).whatsappConsent, true);
   const deactivatedMember = await request(baseUrl, `/members/${member.id}`, {
     method: 'DELETE',
     token: owner.token,
@@ -205,12 +194,6 @@ test('serves authenticated gym workflows with tenant isolation', async (t) => {
   assert.equal(deactivatedMember.status, 200);
   const inactiveMember = await deactivatedMember.json();
   assert.equal(inactiveMember.status, 'INACTIVE');
-  assert.equal(inactiveMember.whatsappConsent, false);
-  assert.equal((await request(baseUrl, `/members/${member.id}/whatsapp-consent`, {
-    method: 'PATCH',
-    token: owner.token,
-    body: { enabled: true },
-  })).status, 400);
   assert.equal((await (await request(baseUrl, `/members/${member.id}`, {
     method: 'PATCH',
     token: owner.token,
@@ -244,69 +227,20 @@ test('serves authenticated gym workflows with tenant isolation', async (t) => {
   const payments = await request(baseUrl, '/payments', { token: owner.token });
   assert.equal((await payments.json()).length, 3);
 
-  const checkIn = await request(baseUrl, '/attendance/check-in', {
-    method: 'POST',
-    token: owner.token,
-    body: { memberId: member.id },
-  });
-  assert.equal(checkIn.status, 201);
-  const attendance = await checkIn.json();
-  assert.ok(attendance.id);
-  const movedCheckIn = await request(baseUrl, `/attendance/${attendance.id}`, {
-    method: 'PATCH',
-    token: owner.token,
-    body: { checkedInAt: new Date().toISOString() },
-  });
-  assert.equal(movedCheckIn.status, 200);
-  assert.equal((await request(baseUrl, '/attendance', { token: owner.token })).status, 200);
-  const attendanceDate = attendance.checkedInAt.slice(0, 10);
-  const filteredAttendance = await request(baseUrl, `/attendance?date=${attendanceDate}`, {
-    token: owner.token,
-  });
-  assert.equal((await filteredAttendance.json()).length, 1);
-  assert.equal((await request(baseUrl, '/attendance?date=not-a-date', {
-    token: owner.token,
-  })).status, 400);
-  assert.equal((await request(baseUrl, '/attendance/check-in', {
-    method: 'POST',
-    token: owner.token,
-    body: { memberId: member.id },
-  })).status, 409);
-  assert.equal((await (await request(baseUrl, `/attendance/${attendance.id}`, {
-    method: 'DELETE',
-    token: owner.token,
-  })).json()).status, 'VOID');
-  const restoredCheckIn = await request(baseUrl, '/attendance/check-in', {
-    method: 'POST',
-    token: owner.token,
-    body: { memberId: member.id },
-  });
-  assert.equal((await restoredCheckIn.json()).status, 'PRESENT');
-
   const dashboardAfter = await request(baseUrl, '/dashboard', { token: owner.token });
   const dashboard = await dashboardAfter.json();
   assert.equal(dashboard.totalMembers, 1);
   assert.equal(dashboard.activeMembers, 1);
-  assert.equal(dashboard.todayAttendance, 1);
   assert.equal(dashboard.monthlyRevenue, 1074);
+  assert.equal('todayAttendance' in dashboard, false);
 
-  const whatsappStatus = await request(baseUrl, '/whatsapp/status', { token: owner.token });
-  assert.equal(whatsappStatus.status, 200);
-  assert.equal((await whatsappStatus.json()).configured, false);
-
+  assert.equal((await request(baseUrl, '/attendance', { token: owner.token })).status, 404);
+  assert.equal((await request(baseUrl, '/whatsapp/messages', { token: owner.token })).status, 404);
   assert.equal((await request(baseUrl, '/payments/razorpay', {
     method: 'POST',
     token: owner.token,
     body: { memberId: member.id, planId: plan.id },
-  })).status, 503);
-  assert.equal((await request(baseUrl, '/payments/razorpay/unknown', {
-    token: owner.token,
   })).status, 404);
-  assert.equal((await request(baseUrl, '/payments/razorpay/callback?razorpay_payment_id=pay_test&razorpay_payment_link_id=plink_test&razorpay_payment_link_reference_id=reference_test&razorpay_payment_link_status=paid&razorpay_signature=0000000000000000000000000000000000000000000000000000000000000000')).status, 503);
-  assert.equal((await request(baseUrl, '/payments/razorpay/webhook', {
-    method: 'POST',
-    body: {},
-  })).status, 503);
 
   const otherOwner = await register(baseUrl, 'second');
   assert.equal((await request(baseUrl, `/members/${member.id}`, {
@@ -327,10 +261,6 @@ test('serves authenticated gym workflows with tenant isolation', async (t) => {
     method: 'DELETE',
     token: otherOwner.token,
   })).status, 404);
-  assert.equal((await request(baseUrl, `/attendance/${attendance.id}`, {
-    method: 'DELETE',
-    token: otherOwner.token,
-  })).status, 404);
   assert.deepEqual(await (await request(baseUrl, '/members', {
     token: otherOwner.token,
   })).json(), []);
@@ -338,9 +268,6 @@ test('serves authenticated gym workflows with tenant isolation', async (t) => {
     token: otherOwner.token,
   })).json(), []);
   assert.deepEqual(await (await request(baseUrl, '/payments', {
-    token: otherOwner.token,
-  })).json(), []);
-  assert.deepEqual(await (await request(baseUrl, '/attendance', {
     token: otherOwner.token,
   })).json(), []);
 });
@@ -360,12 +287,13 @@ async function register(baseUrl, suffix, credentials = {}) {
   return { registration, token: (await response.json()).accessToken };
 }
 
-async function request(baseUrl, route, { method = 'GET', token, body } = {}) {
+async function request(baseUrl, route, { method = 'GET', token, body, headers = {} } = {}) {
   const response = await fetch(`${baseUrl}${route}`, {
     method,
     headers: {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(body ? { 'Content-Type': 'application/json' } : {}),
+      ...headers,
     },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });

@@ -7,6 +7,7 @@ import { PrismaService } from '../prisma/prisma.service';
 
 type Credentials = { email: string; password: string };
 type Registration = Credentials & { gymName: string; ownerName: string };
+export type ProfileUpdate = { ownerName?: string; gymName?: string; email?: string; currentPassword?: string; newPassword?: string };
 
 @Injectable()
 export class AuthService {
@@ -54,6 +55,40 @@ export class AuthService {
       throw new UnauthorizedException('Email or password is incorrect');
     }
     return this.issueToken(user.id, user.gymId, user.fullName);
+  }
+
+  async getProfile(userId: string) {
+    const user = await this.prisma.user.findUniqueOrThrow({
+      where: { id: userId },
+      include: { gym: true },
+    });
+    return { ownerName: user.fullName, email: user.email, gymName: user.gym.name, gymId: user.gymId, createdAt: user.createdAt };
+  }
+
+  async updateProfile(userId: string, input: ProfileUpdate) {
+    const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
+    if (input.newPassword) {
+      if (!input.currentPassword) throw new UnauthorizedException('Current password is required to set a new password');
+      if (!(await compare(input.currentPassword, user.passwordHash))) throw new UnauthorizedException('Current password is incorrect');
+    }
+    if (input.email && input.email !== user.email) {
+      const exists = await this.prisma.user.findUnique({ where: { email: input.email.trim().toLowerCase() } });
+      if (exists) throw new ConflictException('An account with this email already exists');
+    }
+    const [updatedUser, updatedGym] = await Promise.all([
+      this.prisma.user.update({
+        where: { id: userId },
+        data: {
+          ...(input.ownerName ? { fullName: input.ownerName.trim() } : {}),
+          ...(input.email ? { email: input.email.trim().toLowerCase() } : {}),
+          ...(input.newPassword ? { passwordHash: await hash(input.newPassword, 12) } : {}),
+        },
+      }),
+      input.gymName
+        ? this.prisma.gym.update({ where: { id: user.gymId }, data: { name: input.gymName.trim() } })
+        : this.prisma.gym.findUniqueOrThrow({ where: { id: user.gymId } }),
+    ]);
+    return { ownerName: updatedUser.fullName, email: updatedUser.email, gymName: updatedGym.name, gymId: updatedUser.gymId, createdAt: updatedUser.createdAt };
   }
 
   private issueToken(userId: string, gymId: string, name: string) {

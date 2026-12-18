@@ -1,5 +1,5 @@
 import { Body, Controller, Delete, Get, Patch, Post, Query, Req, UseGuards, Param } from '@nestjs/common';
-import { IsBoolean, IsEmail, IsIn, IsNumber, IsOptional, IsString, Min, MinLength } from 'class-validator';
+import { IsEmail, IsIn, IsNumber, IsOptional, IsString, Min, MinLength } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { AuthGuard } from '@nestjs/passport';
 import { Request } from 'express';
@@ -25,10 +25,6 @@ class CreateMemberDto {
   email?: string;
 
   @IsOptional()
-  @IsBoolean()
-  whatsappConsent?: boolean;
-
-  @IsOptional()
   @IsString()
   planId?: string;
 
@@ -41,11 +37,6 @@ class CreateMemberDto {
   @IsOptional()
   @IsIn(PAYMENT_METHODS)
   paymentMethod?: string;
-}
-
-class WhatsAppConsentDto {
-  @IsBoolean()
-  enabled!: boolean;
 }
 
 class UpdateMemberDto {
@@ -128,8 +119,4 @@ export class MembersController {
     return this.workflows.deactivateMember(req.user.gymId, memberId);
   }
 
-  @Patch(':id/whatsapp-consent')
-  setWhatsAppConsent(@Req() req: AuthRequest, @Param('id') memberId: string, @Body() body: WhatsAppConsentDto) {
-    return this.workflows.setWhatsAppConsent(req.user.gymId, memberId, body.enabled);
-  }
 }

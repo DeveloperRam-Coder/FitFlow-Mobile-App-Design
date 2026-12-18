@@ -23,7 +23,6 @@ export type Member = {
   email: string | null;
   status: 'ACTIVE' | 'INACTIVE';
   joinedAt: string;
-  whatsappConsent: boolean;
   memberships?: { endDate: string; status: string; plan: { name: string } }[];
 };
 
@@ -49,7 +48,6 @@ export type Membership = {
 export type Payment = {
   id: string;
   memberId: string;
-  paymentOrderId: string | null;
   amount: number;
   method: 'CASH' | 'UPI' | 'CARD' | 'BANK_TRANSFER' | 'NET_BANKING' | 'WALLET' | 'EMI' | 'OTHER';
   status: 'RECORDED' | 'VOID';
@@ -57,30 +55,12 @@ export type Payment = {
   member: { fullName: string };
 };
 
-export type GatewayPaymentOrder = {
-  id: string;
-  status: 'PENDING' | 'PAID' | 'FAILED' | 'EXPIRED' | 'CANCELLED';
-  checkoutUrl: string | null;
-  amount: number;
-  currency: 'INR';
-  memberName: string;
-  planName: string;
-  paidAt: string | null;
-};
-
-export type WhatsAppStatus = {
-  configured: boolean;
-  pending: number;
-  failed: number;
-  sent: number;
-};
-
-export type Attendance = {
-  id: string;
-  memberId: string;
-  checkedInAt: string;
-  status: 'PRESENT' | 'VOID';
-  member: { fullName: string };
+export type OwnerProfile = {
+  ownerName: string;
+  email: string;
+  gymName: string;
+  gymId: string;
+  createdAt: string;
 };
 
 export type Dashboard = {
@@ -89,7 +69,6 @@ export type Dashboard = {
   activeMembers: number;
   expiringSoon: number;
   monthlyRevenue: number;
-  todayAttendance: number;
   recentPayments: Payment[];
   upcomingExpiries: (Member & { memberships: NonNullable<Member['memberships']> })[];
 };
@@ -148,7 +127,7 @@ export const api = {
   dashboard: () => request<Dashboard>('/dashboard'),
   members: (search = '') => request<Member[]>(`/members${search ? `?search=${encodeURIComponent(search)}` : ''}`),
   createMember: (input: {
-    fullName: string; phone: string; email?: string; whatsappConsent: boolean;
+    fullName: string; phone: string; email?: string;
     planId?: string; paidAmount?: number; paymentMethod?: Payment['method'];
   }) =>
     request<Member>('/members', { method: 'POST', body: JSON.stringify(input) }),
@@ -192,28 +171,7 @@ export const api = {
     request<Payment>(`/payments/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) }),
   voidPayment: (id: string) =>
     request<Payment>(`/payments/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  createPaymentLink: (input: { memberId: string; planId: string }) =>
-    request<GatewayPaymentOrder>('/payments/razorpay', { method: 'POST', body: JSON.stringify(input) }),
-  paymentLinkStatus: (orderId: string) =>
-    request<GatewayPaymentOrder>(`/payments/razorpay/${encodeURIComponent(orderId)}`),
-  whatsappStatus: () => request<WhatsAppStatus>('/whatsapp/status'),
-  setWhatsAppConsent: (memberId: string, enabled: boolean) =>
-    request<Member>(`/members/${encodeURIComponent(memberId)}/whatsapp-consent`, {
-      method: 'PATCH',
-      body: JSON.stringify({ enabled }),
-    }),
-  checkIn: (memberId: string) =>
-    request<{ id: string }>('/attendance/check-in', { method: 'POST', body: JSON.stringify({ memberId }) }),
-  attendance: (date?: string) =>
-    request<Attendance[]>(`/attendance${date ? `?date=${encodeURIComponent(date)}` : ''}`),
-  updateAttendance: (id: string, checkedInAt: string) => {
-    const date = new Date(checkedInAt);
-    if (Number.isNaN(date.getTime())) throw new Error('Enter a valid check-in date and time.');
-    return request<Attendance>(`/attendance/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ checkedInAt: date.toISOString() }),
-    });
-  },
-  voidAttendance: (id: string) =>
-    request<Attendance>(`/attendance/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  profile: () => request<OwnerProfile>('/auth/profile'),
+  updateProfile: (input: { ownerName?: string; gymName?: string; email?: string; currentPassword?: string; newPassword?: string }) =>
+    request<OwnerProfile>('/auth/profile', { method: 'PATCH', body: JSON.stringify(input) }),
 };

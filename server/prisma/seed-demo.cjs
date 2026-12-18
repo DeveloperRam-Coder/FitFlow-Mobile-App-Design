@@ -32,7 +32,6 @@ async function seedDemoData(prisma, gymId) {
         fullName: `Demo Member ${suffix}`,
         phone: `+919900000${String(100 + index)}`,
         email: `demo.member.${suffix}@example.test`,
-        whatsappConsent: false,
         status: 'ACTIVE',
       },
       update: {},
@@ -78,23 +77,9 @@ async function seedDemoData(prisma, gymId) {
       },
       update: {},
     });
-    const checkedInAt = new Date(today);
-    checkedInAt.setUTCHours(6 + index, 30, 0, 0);
-    await prisma.attendance.upsert({
-      where: { id: `demo_attendance_${gymId}_${suffix}` },
-      create: {
-        id: `demo_attendance_${gymId}_${suffix}`,
-        gymId,
-        memberId: member.id,
-        date: today,
-        checkedInAt,
-        status: 'PRESENT',
-      },
-      update: {},
-    });
   }
 
-  return { gymName: gym.name, members: members.length, plans: plans.length, memberships: 10, payments: 10, attendance: 10 };
+  return { gymName: gym.name, members: members.length, plans: plans.length, memberships: 10, payments: 10 };
 }
 
 async function main() {
@@ -119,7 +104,7 @@ async function main() {
       { timeout: 30_000 },
     );
     console.log(`Added or retained demo records for ${counts.gymName}:`);
-    console.log(`Members ${counts.members}, plans ${counts.plans}, memberships ${counts.memberships}, payments ${counts.payments}, attendance ${counts.attendance}.`);
+    console.log(`Members ${counts.members}, plans ${counts.plans}, memberships ${counts.memberships}, payments ${counts.payments}.`);
   } finally {
     await prisma.$disconnect();
   }

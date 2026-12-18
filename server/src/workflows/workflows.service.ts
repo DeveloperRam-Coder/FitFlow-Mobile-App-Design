@@ -1,14 +1,10 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { WhatsAppService } from '../integrations/whatsapp.service';
 
 @Injectable()
 export class WorkflowsService {
-  constructor(
-    private readonly prisma: PrismaService,
-    private readonly whatsapp: WhatsAppService,
-  ) {}
+  constructor(private readonly prisma: PrismaService) {}
 
   members(gymId: string, search?: string) {
     const term = search?.trim();
@@ -37,7 +33,7 @@ export class WorkflowsService {
   }
 
   async createMember(gymId: string, input: {
-    fullName: string; phone: string; email?: string; whatsappConsent?: boolean;
+    fullName: string; phone: string; email?: string;
     planId?: string; paidAmount?: number; paymentMethod?: string;
   }) {
     if (input.paidAmount !== undefined && !input.planId) {
@@ -55,11 +51,8 @@ export class WorkflowsService {
           fullName: input.fullName.trim(),
           phone: input.phone.trim(),
           email: input.email?.trim() || null,
-          whatsappConsent: input.whatsappConsent ?? false,
         },
       });
-      let payment: { id: string } | undefined;
-      let paidAmount: number | undefined;
       if (plan) {
         const startDate = new Date();
         const endDate = new Date(startDate);
@@ -68,8 +61,7 @@ export class WorkflowsService {
           data: { gymId, memberId: member.id, planId: plan.id, startDate, endDate },
         });
         if (input.paidAmount !== undefined) {
-          paidAmount = input.paidAmount;
-          payment = await transaction.payment.create({
+          await transaction.payment.create({
             data: {
               gymId,
               memberId: member.id,
@@ -80,25 +72,6 @@ export class WorkflowsService {
             select: { id: true },
           });
         }
-      }
-      if (payment && plan && paidAmount !== undefined) {
-        const gym = await transaction.gym.findUniqueOrThrow({ where: { id: gymId }, select: { name: true } });
-        await this.whatsapp.enqueue(transaction, {
-          gymId,
-          memberId: member.id,
-          memberName: member.fullName,
-          memberPhone: member.phone,
-          gymName: gym.name,
-          type: 'PAYMENT_RECEIPT',
-          dedupeKey: `payment:${payment.id}`,
-          parameters: [
-            member.fullName,
-            gym.name,
-            formatRupees(paidAmount),
-            new Date().toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }),
-            plan.name,
-          ],
-        });
       }
       return transaction.member.findUniqueOrThrow({
         where: { id: member.id },
@@ -116,41 +89,16 @@ export class WorkflowsService {
   async updateMember(gymId: string, memberId: string, input: {
     fullName?: string; phone?: string; email?: string | null; status?: string;
   }) {
-    const member = await this.prisma.member.findFirst({ where: { id: memberId, gymId } });
+    const member = await this.prisma.member.findFirst({ where: { id: memberId, gymId }, select: { id: true } });
     if (!member) throw new NotFoundException('Member not found');
-    return this.prisma.$transaction(async (transaction) => {
-      const updated = await transaction.member.update({
-        where: { id: memberId },
-        data: {
-          ...(input.fullName !== undefined ? { fullName: input.fullName.trim() } : {}),
-          ...(input.phone !== undefined ? { phone: input.phone.trim() } : {}),
-          ...(input.email !== undefined ? { email: input.email?.trim() || null } : {}),
-          ...(input.status !== undefined ? { status: input.status } : {}),
-          ...(input.status === 'INACTIVE' ? { whatsappConsent: false } : {}),
-        },
-      });
-      if (input.fullName !== undefined && input.fullName.trim() !== member.fullName) {
-        const messages = await transaction.whatsAppMessage.findMany({
-          where: { memberId, gymId, status: { in: ['PENDING', 'FAILED'] } },
-          select: { id: true, parameters: true },
-        });
-        await Promise.all(messages.map(async (message) => {
-          const parameters = JSON.parse(message.parameters) as string[];
-          if (!Array.isArray(parameters) || parameters.length === 0) return;
-          parameters[0] = updated.fullName;
-          await transaction.whatsAppMessage.update({
-            where: { id: message.id },
-            data: { parameters: JSON.stringify(parameters) },
-          });
-        }));
-      }
-      if (input.status === 'INACTIVE') {
-        await transaction.whatsAppMessage.updateMany({
-          where: { memberId, gymId, status: { in: ['PENDING', 'FAILED'] } },
-          data: { status: 'CANCELLED', lastError: 'Member was deactivated.' },
-        });
-      }
-      return updated;
+    return this.prisma.member.update({
+      where: { id: memberId },
+      data: {
+        ...(input.fullName !== undefined ? { fullName: input.fullName.trim() } : {}),
+        ...(input.phone !== undefined ? { phone: input.phone.trim() } : {}),
+        ...(input.email !== undefined ? { email: input.email?.trim() || null } : {}),
+        ...(input.status !== undefined ? { status: input.status } : {}),
+      },
     });
   }
 
@@ -180,7 +128,6 @@ export class WorkflowsService {
     const [member, plan] = await Promise.all([
       this.prisma.member.findFirst({
         where: { id: memberId, gymId, status: 'ACTIVE' },
-        include: { gym: { select: { name: true } } },
       }),
       this.prisma.plan.findFirst({ where: { id: input.planId, gymId, isActive: true } }),
     ]);
@@ -204,7 +151,7 @@ export class WorkflowsService {
         include: { plan: { select: { name: true, price: true } } },
       });
       if (input.paidAmount !== undefined) {
-        const payment = await transaction.payment.create({
+        await transaction.payment.create({
           data: {
             gymId,
             memberId,
@@ -212,23 +159,6 @@ export class WorkflowsService {
             amount: new Prisma.Decimal(input.paidAmount),
             method: input.paymentMethod ?? 'UPI',
           },
-          select: { id: true },
-        });
-        await this.whatsapp.enqueue(transaction, {
-          gymId,
-          memberId,
-          memberName: member.fullName,
-          memberPhone: member.phone,
-          gymName: member.gym.name,
-          type: 'PAYMENT_RECEIPT',
-          dedupeKey: `payment:${payment.id}`,
-          parameters: [
-            member.fullName,
-            member.gym.name,
-            formatRupees(input.paidAmount),
-            new Date().toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }),
-            plan.name,
-          ],
         });
       }
       return {
@@ -259,33 +189,20 @@ export class WorkflowsService {
       throw new BadRequestException('Membership end date must be after its start date');
     }
 
-    return this.prisma.$transaction(async (transaction) => {
-      const updated = await transaction.membership.update({
-        where: { id: membershipId },
-        data: {
-          ...(input.planId ? { planId: input.planId } : {}),
-          startDate,
-          endDate,
-          ...(input.status ? { status: input.status } : {}),
-        },
-        include: { plan: { select: { name: true, price: true } } },
-      });
-      if (input.status === 'CANCELLED' || input.planId || input.startDate || input.endDate) {
-        await transaction.whatsAppMessage.updateMany({
-          where: {
-            gymId,
-            memberId: membership.memberId,
-            dedupeKey: { startsWith: `expiry:${membershipId}:` },
-            status: { in: ['PENDING', 'FAILED'] },
-          },
-          data: { status: 'CANCELLED', lastError: 'The membership changed.' },
-        });
-      }
-      return {
-        ...updated,
-        plan: { ...updated.plan, price: Number(updated.plan.price) },
-      };
+    const updated = await this.prisma.membership.update({
+      where: { id: membershipId },
+      data: {
+        ...(input.planId ? { planId: input.planId } : {}),
+        startDate,
+        endDate,
+        ...(input.status ? { status: input.status } : {}),
+      },
+      include: { plan: { select: { name: true, price: true } } },
     });
+    return {
+      ...updated,
+      plan: { ...updated.plan, price: Number(updated.plan.price) },
+    };
   }
 
   cancelMembership(gymId: string, membershipId: string) {
@@ -362,7 +279,6 @@ export class WorkflowsService {
       const payment = await transaction.payment.findFirst({ where: { id: paymentId, gymId } });
       if (!payment) throw new NotFoundException('Payment not found');
       if (payment.status === 'VOID') throw new ConflictException('Voided payments cannot be edited');
-      if (payment.paymentOrderId) throw new ConflictException('Razorpay payments cannot be edited');
       const updated = await transaction.payment.update({
         where: { id: paymentId },
         data: {
@@ -371,26 +287,6 @@ export class WorkflowsService {
         },
         include: { member: { select: { fullName: true } } },
       });
-      if (input.amount !== undefined) {
-        const message = await transaction.whatsAppMessage.findFirst({
-          where: {
-            gymId,
-            dedupeKey: `payment:${paymentId}`,
-            status: { in: ['PENDING', 'FAILED'] },
-          },
-          select: { id: true, parameters: true },
-        });
-        if (message) {
-          const parameters = JSON.parse(message.parameters) as string[];
-          if (Array.isArray(parameters) && parameters.length > 2) {
-            parameters[2] = formatRupees(input.amount);
-            await transaction.whatsAppMessage.update({
-              where: { id: message.id },
-              data: { parameters: JSON.stringify(parameters) },
-            });
-          }
-        }
-      }
       return { ...updated, amount: Number(updated.amount) };
     });
   }
@@ -399,18 +295,10 @@ export class WorkflowsService {
     return this.prisma.$transaction(async (transaction) => {
       const payment = await transaction.payment.findFirst({ where: { id: paymentId, gymId } });
       if (!payment) throw new NotFoundException('Payment not found');
-      if (payment.paymentOrderId) {
-        throw new ConflictException('Razorpay payments cannot be voided here; use the provider refund workflow');
-      }
-      const updated = payment.status === 'VOID' ? payment : await transaction.payment.update({
+      return payment.status === 'VOID' ? payment : transaction.payment.update({
         where: { id: paymentId },
         data: { status: 'VOID', voidedAt: new Date() },
       });
-      await transaction.whatsAppMessage.updateMany({
-        where: { gymId, dedupeKey: `payment:${paymentId}`, status: { in: ['PENDING', 'FAILED'] } },
-        data: { status: 'CANCELLED', lastError: 'The payment was voided.' },
-      });
-      return updated;
     });
   }
 
@@ -419,7 +307,6 @@ export class WorkflowsService {
   }) {
     const member = await this.prisma.member.findFirst({
       where: { id: input.memberId, gymId },
-      include: { gym: { select: { name: true } } },
     });
     if (!member) throw new NotFoundException('Member not found');
     const payment = await this.prisma.$transaction(async (transaction) => {
@@ -431,150 +318,12 @@ export class WorkflowsService {
           method: input.method,
         },
       });
-      await this.whatsapp.enqueue(transaction, {
-        gymId,
-        memberId: member.id,
-        memberName: member.fullName,
-        memberPhone: member.phone,
-        gymName: member.gym.name,
-        type: 'PAYMENT_RECEIPT',
-        dedupeKey: `payment:${created.id}`,
-        parameters: [
-          member.fullName,
-          member.gym.name,
-          formatRupees(input.amount),
-          new Date().toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }),
-          'Gym payment',
-        ],
-      });
       return transaction.payment.findUniqueOrThrow({
         where: { id: created.id },
         include: { member: { select: { fullName: true } } },
       });
     });
     return { ...payment, amount: Number(payment.amount) };
-  }
-
-  async attendance(gymId: string, dateValue?: string) {
-    let date = this.today();
-    if (dateValue) {
-      date = new Date(`${dateValue}T00:00:00.000Z`);
-      if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== dateValue) {
-        throw new BadRequestException('Attendance date must use YYYY-MM-DD format');
-      }
-    }
-    return this.prisma.attendance.findMany({
-      where: { gymId, date },
-      include: { member: { select: { fullName: true } } },
-      orderBy: { checkedInAt: 'desc' },
-    });
-  }
-
-  async updateAttendance(gymId: string, attendanceId: string, checkedInAt: Date) {
-    const attendance = await this.prisma.attendance.findFirst({ where: { id: attendanceId, gymId } });
-    if (!attendance) throw new NotFoundException('Attendance entry not found');
-    const date = new Date(Date.UTC(
-      checkedInAt.getUTCFullYear(),
-      checkedInAt.getUTCMonth(),
-      checkedInAt.getUTCDate(),
-    ));
-    try {
-      return await this.prisma.attendance.update({
-        where: { id: attendanceId },
-        data: { checkedInAt, date },
-      });
-    } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-        throw new ConflictException('This member already has an attendance entry for that day');
-      }
-      throw error;
-    }
-  }
-
-  async voidAttendance(gymId: string, attendanceId: string) {
-    return this.prisma.$transaction(async (transaction) => {
-      const attendance = await transaction.attendance.findFirst({ where: { id: attendanceId, gymId } });
-      if (!attendance) throw new NotFoundException('Attendance entry not found');
-      const updated = attendance.status === 'VOID' ? attendance : await transaction.attendance.update({
-        where: { id: attendanceId },
-        data: { status: 'VOID', voidedAt: new Date() },
-      });
-      await transaction.whatsAppMessage.updateMany({
-        where: { gymId, dedupeKey: `attendance:${attendanceId}`, status: { in: ['PENDING', 'FAILED'] } },
-        data: { status: 'CANCELLED', lastError: 'The attendance entry was voided.' },
-      });
-      return updated;
-    });
-  }
-
-  async checkIn(gymId: string, memberId: string) {
-    const date = this.today();
-    try {
-      return await this.prisma.$transaction(async (transaction) => {
-        const member = await transaction.member.findFirst({
-          where: { id: memberId, gymId, status: 'ACTIVE' },
-          include: { gym: { select: { name: true } } },
-        });
-        if (!member) throw new NotFoundException('Active member not found');
-        const existing = await transaction.attendance.findUnique({
-          where: { memberId_date: { memberId, date } },
-        });
-        if (existing && existing.status !== 'VOID') {
-          throw new ConflictException('This member is already checked in today');
-        }
-        const attendance = existing
-          ? await transaction.attendance.update({
-            where: { id: existing.id },
-            data: { status: 'PRESENT', voidedAt: null, checkedInAt: new Date() },
-          })
-          : await transaction.attendance.create({ data: { gymId, memberId, date } });
-        await this.whatsapp.enqueue(transaction, {
-          gymId,
-          memberId: member.id,
-          memberName: member.fullName,
-          memberPhone: member.phone,
-          gymName: member.gym.name,
-          type: 'ATTENDANCE_CONFIRMATION',
-          dedupeKey: `attendance:${attendance.id}`,
-          parameters: [
-            member.fullName,
-            member.gym.name,
-            attendance.checkedInAt.toLocaleTimeString('en-IN', {
-              timeZone: 'Asia/Kolkata',
-              hour: 'numeric',
-              minute: '2-digit',
-            }),
-          ],
-        });
-        return attendance;
-      });
-    } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-        throw new ConflictException('This member is already checked in today');
-      }
-      throw error;
-    }
-  }
-
-  async setWhatsAppConsent(gymId: string, memberId: string, enabled: boolean) {
-    return this.prisma.$transaction(async (transaction) => {
-      const member = await transaction.member.findFirst({ where: { id: memberId, gymId } });
-      if (!member) throw new NotFoundException('Member not found');
-      if (enabled && member.status !== 'ACTIVE') {
-        throw new BadRequestException('Reactivate the member before recording WhatsApp consent');
-      }
-      const updated = await transaction.member.update({
-        where: { id: memberId },
-        data: { whatsappConsent: enabled },
-      });
-      if (!enabled) {
-        await transaction.whatsAppMessage.updateMany({
-          where: { memberId, status: { in: ['PENDING', 'FAILED'] } },
-          data: { status: 'CANCELLED', lastError: 'Member withdrew WhatsApp consent.' },
-        });
-      }
-      return updated;
-    });
   }
 
   async dashboard(gymId: string) {
@@ -592,7 +341,6 @@ export class WorkflowsService {
       activeMembers,
       expiringSoon,
       monthlyRevenue,
-      todayAttendance,
       recentPaymentRows,
       upcomingExpiries,
       gym,
@@ -618,7 +366,6 @@ export class WorkflowsService {
         where: { gymId, status: 'RECORDED', paidAt: { gte: monthStart } },
         _sum: { amount: true },
       }),
-      this.prisma.attendance.count({ where: { gymId, date: today, status: 'PRESENT' } }),
       this.prisma.payment.findMany({
         where: { gymId },
         include: { member: { select: { fullName: true } } },
@@ -652,7 +399,6 @@ export class WorkflowsService {
       activeMembers,
       expiringSoon,
       monthlyRevenue: Number(monthlyRevenue._sum.amount ?? 0),
-      todayAttendance,
       gymName: gym.name,
       recentPayments,
       upcomingExpiries,
@@ -663,12 +409,4 @@ export class WorkflowsService {
     const now = new Date();
     return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
   }
-}
-
-function formatRupees(amount: number) {
-  return new Intl.NumberFormat('en-IN', {
-    style: 'currency',
-    currency: 'INR',
-    maximumFractionDigits: 2,
-  }).format(amount);
 }
