@@ -10,6 +10,9 @@ datasource db {
 model Gym {
   id          String       @id @default(cuid())
   name        String
+  phone       String?
+  email       String?
+  address     String?
   createdAt   DateTime     @default(now())
   owner       User?
   members     Member[]
@@ -21,12 +24,14 @@ model Gym {
 
 model User {
   id           String   @id @default(cuid())
-  gymId        String   @unique
+  gymId        String?  @unique
   fullName     String
+  phone        String?
   email        String   @unique
   passwordHash String
+  role         String   @default("OWNER")
   createdAt    DateTime @default(now())
-  gym          Gym      @relation(fields: [gymId], references: [id], onDelete: Cascade)
+  gym          Gym?     @relation(fields: [gymId], references: [id], onDelete: SetNull)
 }
 
 model Member {

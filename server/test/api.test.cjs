@@ -5,6 +5,8 @@ const { existsSync, rmSync } = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
 const { test } = require('node:test');
+const { PrismaClient } = require('@prisma/client');
+const { hash } = require('bcryptjs');
 
 const serverRoot = path.resolve(__dirname, '..');
 
@@ -50,10 +52,23 @@ test('serves authenticated gym workflows with tenant isolation', async (t) => {
 
   const unauthenticated = await request(baseUrl, '/plans');
   assert.equal(unauthenticated.status, 401);
+  assert.equal((await request(baseUrl, '/dashboard', {
+    token: 'not-a-valid-token',
+  })).status, 401);
+  assert.deepEqual(await (await request(baseUrl, '/auth/setup-status')).json(), {
+    hasUsers: false,
+  });
 
   const invalidRegistration = await request(baseUrl, '/auth/register', {
     method: 'POST',
-    body: { gymName: 'X', ownerName: 'Owner', email: 'bad', password: 'short' },
+    body: {
+      gymName: 'X',
+      gymPhone: '1234567890',
+      ownerName: 'Owner',
+      ownerPhone: '1234567890',
+      email: 'bad',
+      password: 'short',
+    },
   });
   assert.equal(invalidRegistration.status, 400);
 
@@ -72,10 +87,91 @@ test('serves authenticated gym workflows with tenant isolation', async (t) => {
   });
   assert.equal(login.status, 201);
   assert.ok((await login.json()).accessToken);
+  const ownerProfile = await request(baseUrl, '/auth/profile', { token: owner.token });
+  assert.equal(ownerProfile.status, 200);
+  const profile = await ownerProfile.json();
+  assert.equal(profile.role, 'OWNER');
+  assert.equal(profile.ownerPhone, owner.registration.ownerPhone);
+  assert.equal(profile.gymPhone, owner.registration.gymPhone);
+  assert.equal(profile.gymEmail, owner.registration.gymEmail);
+  assert.deepEqual(await (await request(baseUrl, '/auth/setup-status')).json(), {
+    hasUsers: true,
+  });
 
   const dashboardBefore = await request(baseUrl, '/dashboard', { token: owner.token });
   assert.equal(dashboardBefore.status, 200);
-  assert.equal((await dashboardBefore.json()).totalMembers, 0);
+  const emptyDashboard = await dashboardBefore.json();
+  assert.equal(emptyDashboard.totalMembers, 0);
+  assert.equal(emptyDashboard.activeMembers, 0);
+  assert.equal(emptyDashboard.expiringSoon, 0);
+  assert.equal(emptyDashboard.monthlyRevenue, 0);
+  assert.deepEqual(emptyDashboard.recentPayments, []);
+  assert.deepEqual(emptyDashboard.upcomingExpiries, []);
+  assert.deepEqual(await (await request(baseUrl, '/members', { token: owner.token })).json(), []);
+  assert.deepEqual(await (await request(baseUrl, '/plans', { token: owner.token })).json(), []);
+  assert.deepEqual(await (await request(baseUrl, '/payments', { token: owner.token })).json(), []);
+  assert.deepEqual(await (await request(baseUrl, '/payments/pending', { token: owner.token })).json(), []);
+  assert.equal((await (await request(baseUrl, '/payments/stats', {
+    token: owner.token,
+  })).json()).totalCollected, 0);
+
+  const prisma = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+  const orphanEmail = 'gymless@example.test';
+  const orphan = await prisma.user.create({
+    data: {
+      fullName: 'Gymless Owner',
+      phone: '9876543210',
+      email: orphanEmail,
+      passwordHash: await hash('test-password-123', 4),
+      role: 'OWNER',
+    },
+  });
+  await prisma.$disconnect();
+  const orphanLogin = await request(baseUrl, '/auth/login', {
+    method: 'POST',
+    body: { email: orphanEmail, password: 'test-password-123' },
+  });
+  assert.equal(orphanLogin.status, 201);
+  const orphanToken = (await orphanLogin.json()).accessToken;
+  const orphanProfile = await request(baseUrl, '/auth/profile', { token: orphanToken });
+  assert.equal((await orphanProfile.json()).gymId, null);
+  assert.equal((await request(baseUrl, '/dashboard', { token: orphanToken })).status, 403);
+  const gymSetup = await request(baseUrl, '/auth/gym', {
+    method: 'POST',
+    token: orphanToken,
+    body: {
+      gymName: 'Recovered Gym',
+      gymPhone: '9876543211',
+      gymEmail: 'contact@recovered.example.test',
+      gymAddress: 'Main Street',
+    },
+  });
+  assert.equal(gymSetup.status, 201);
+  const createdGym = await gymSetup.json();
+  assert.equal(createdGym.gymName, 'Recovered Gym');
+  assert.equal((await request(baseUrl, '/dashboard', { token: orphanToken })).status, 200);
+  const deleteGymDb = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+  await deleteGymDb.gym.delete({ where: { id: createdGym.gymId } });
+  await deleteGymDb.$disconnect();
+  assert.equal((await (await request(baseUrl, '/auth/profile', {
+    token: orphanToken,
+  })).json()).gymId, null);
+  assert.equal((await request(baseUrl, '/dashboard', { token: orphanToken })).status, 403);
+  const restoredGym = await request(baseUrl, '/auth/gym', {
+    method: 'POST',
+    token: orphanToken,
+    body: { gymName: 'Restored Gym', gymPhone: '9876543212' },
+  });
+  assert.equal(restoredGym.status, 201);
+  const missingMember = await request(baseUrl, '/members/missing-id', {
+    method: 'PATCH',
+    token: owner.token,
+    body: { fullName: 'Missing' },
+  });
+  assert.equal(missingMember.status, 404);
+  assert.equal((await request(baseUrl, '/payments/missing-id', {
+    token: owner.token,
+  })).status, 404);
 
   const invalidPlan = await request(baseUrl, '/plans', {
     method: 'POST',
@@ -348,12 +444,37 @@ test('serves authenticated gym workflows with tenant isolation', async (t) => {
   assert.equal(retainedPayments.length, 3);
   assert.equal(retainedPayments.filter((item) => item.member.fullName === 'Asha Member').length, 1);
   assert.equal(retainedPayments.filter((item) => item.member.fullName === 'Asha Updated').length, 2);
+
+  const deleteUserDb = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+  await deleteUserDb.user.delete({ where: { email: orphanEmail } });
+  await deleteUserDb.$disconnect();
+  assert.equal((await request(baseUrl, '/auth/profile', { token: orphanToken })).status, 401);
+
+  server.kill();
+  await new Promise((resolve) => server.once('exit', resolve));
+  server = spawn(process.execPath, ['dist/main.js'], {
+    cwd: serverRoot,
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  server.stdout.on('data', (chunk) => { output += chunk.toString(); });
+  server.stderr.on('data', (chunk) => { output += chunk.toString(); });
+  await waitForServer(baseUrl, server, () => output);
+  const persistedDashboard = await request(baseUrl, '/dashboard', { token: owner.token });
+  assert.equal(persistedDashboard.status, 200);
+  const persisted = await persistedDashboard.json();
+  assert.equal(persisted.totalMembers, 0);
+  assert.equal(persisted.recentPayments.length, 3);
 });
 
 async function register(baseUrl, suffix, credentials = {}) {
   const registration = {
     gymName: `Test Gym ${suffix}`,
+    gymPhone: '9876543210',
+    gymEmail: `${suffix}@gym.example.test`,
+    gymAddress: '10 Main Street',
     ownerName: `Owner ${suffix}`,
+    ownerPhone: '9876543211',
     email: credentials.email ?? `${suffix}@example.test`,
     password: credentials.password ?? 'test-password-123',
   };

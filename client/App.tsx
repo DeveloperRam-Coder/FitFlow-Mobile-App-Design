@@ -37,6 +37,8 @@ import {
   PaymentStats,
   PendingInvoice,
   Plan,
+  setGymSetupRequiredHandler,
+  setUnauthorizedHandler,
 } from "./src/api";
 
 const colors = {
@@ -69,6 +71,8 @@ export default function App() {
   const [tokenReady, setTokenReady] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [registering, setRegistering] = useState(false);
+  const [firstUser, setFirstUser] = useState(false);
+  const [requiresGymSetup, setRequiresGymSetup] = useState(false);
   const [tab, setTab] = useState<Tab>("Home");
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [members, setMembers] = useState<Member[]>([]);
@@ -92,9 +96,14 @@ export default function App() {
   const [form, setForm] = useState<Record<string, string>>({});
   const [authForm, setAuthForm] = useState({
     gymName: "",
+    gymPhone: "",
+    gymEmail: "",
+    gymAddress: "",
     ownerName: "",
+    ownerPhone: "",
     email: "",
     password: "",
+    confirmPassword: "",
   });
   const [error, setError] = useState("");
   const [authLoading, setAuthLoading] = useState(false);
@@ -113,7 +122,7 @@ export default function App() {
       api.members(search),
       api.plans(),
       api.payments(),
-      api.profile().catch(() => null),
+      api.profile(),
     ]);
     const invoices = await api.pendingPayments();
     const paymentSummary = await api.paymentStats();
@@ -127,57 +136,74 @@ export default function App() {
   }, [search]);
 
   useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setAuthenticated(false);
+      setRequiresGymSetup(false);
+      setDashboard(null);
+      setOwnerProfile(null);
+      setRegistering(false);
+      setError("Your session expired. Please sign in again.");
+    });
+    setGymSetupRequiredHandler(() => {
+      setDashboard(null);
+      setRequiresGymSetup(true);
+      setLoading(false);
+      setError("");
+    });
     let active = true;
-    api
-      .hasSession()
-      .then((hasSession) => {
-        if (!active) return;
+    const initializeSession = async () => {
+      try {
+        const hasSession = await api.hasSession();
         if (hasSession) {
-          api
-            .dashboard()
-            .then(() => {
-              if (!active) return;
-              setAuthenticated(true);
-              setTokenReady(true);
-            })
-            .catch((e: Error) => {
-              if (!active) return;
-              if (e instanceof ApiError && e.status === 401) {
-                void api.logout();
-                setAuthenticated(false);
-              } else {
-                setAuthenticated(true);
-                setError(errorMessage(e));
-              }
-              setTokenReady(true);
-            });
+          const profile = await api.profile();
+          if (!active) return;
+          setOwnerProfile(profile);
+          setRequiresGymSetup(!profile.gymId);
+          setAuthenticated(true);
         } else {
           setAuthenticated(false);
-          setTokenReady(true);
+          try {
+            const status = await api.setupStatus();
+            if (!active) return;
+            setFirstUser(!status.hasUsers);
+            setRegistering(!status.hasUsers);
+          } catch (cause) {
+            if (active) setError(errorMessage(cause));
+          }
         }
-      })
-      .catch((e: Error) => {
+      } catch (cause) {
         if (!active) return;
-        setError(e.message);
-        setTokenReady(true);
-      });
+        if (cause instanceof ApiError && cause.status === 401) {
+          await api.logout();
+          setError("Your session expired. Please sign in again.");
+        } else {
+          setError(errorMessage(cause));
+        }
+        setAuthenticated(false);
+      } finally {
+        if (active) setTokenReady(true);
+      }
+    };
+    void initializeSession();
     return () => {
       active = false;
+      setUnauthorizedHandler(null);
+      setGymSetupRequiredHandler(null);
     };
   }, []);
 
   useEffect(() => {
-    if (!authenticated || !tokenReady) return;
+    if (!authenticated || !tokenReady || requiresGymSetup) return;
     if (dashboard) return;
     setLoading(true);
     reload()
       .catch((e: Error) => setError(e.message))
       .finally(() => setLoading(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authenticated, tokenReady]);
+  }, [authenticated, tokenReady, requiresGymSetup]);
 
   useEffect(() => {
-    if (!authenticated || !tokenReady) return;
+    if (!authenticated || !tokenReady || requiresGymSetup) return;
     if (!memberSearchInitialized.current) {
       memberSearchInitialized.current = true;
       return;
@@ -197,7 +223,7 @@ export default function App() {
       active = false;
       clearTimeout(timer);
     };
-  }, [authenticated, tokenReady, search]);
+  }, [authenticated, tokenReady, requiresGymSetup, search]);
 
   const refresh = async () => {
     setRefreshing(true);
@@ -212,13 +238,72 @@ export default function App() {
 
   const submitAuth = async () => {
     setError("");
+    if (registering) {
+      if (!authForm.ownerName.trim() || !authForm.gymName.trim()) {
+        setError("Enter your name and gym name to continue.");
+        return;
+      }
+      if (authForm.ownerPhone.trim().length < 7 || authForm.gymPhone.trim().length < 7) {
+        setError("Enter valid owner and gym phone numbers.");
+        return;
+      }
+      if (authForm.password.length < 8) {
+        setError("Use a password with at least 8 characters.");
+        return;
+      }
+      if (authForm.password !== authForm.confirmPassword) {
+        setError("Passwords do not match.");
+        return;
+      }
+    }
     setAuthLoading(true);
     try {
-      if (registering) await api.register(authForm);
-      else await api.login(authForm.email, authForm.password);
+      if (registering) {
+        await api.register({
+          gymName: authForm.gymName.trim(),
+          gymPhone: authForm.gymPhone.trim(),
+          gymEmail: authForm.gymEmail.trim() || undefined,
+          gymAddress: authForm.gymAddress.trim() || undefined,
+          ownerName: authForm.ownerName.trim(),
+          ownerPhone: authForm.ownerPhone.trim(),
+          email: authForm.email.trim(),
+          password: authForm.password,
+        });
+        setFirstUser(false);
+      } else {
+        await api.login(authForm.email.trim(), authForm.password);
+      }
+      const profile = await api.profile();
+      setOwnerProfile(profile);
+      setRequiresGymSetup(!profile.gymId);
+      setDashboard(null);
       setAuthenticated(true);
     } catch (e) {
       setError(errorMessage(e));
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const submitGymSetup = async () => {
+    setError("");
+    if (!authForm.gymName.trim() || authForm.gymPhone.trim().length < 7) {
+      setError("Enter a gym name and valid contact phone number.");
+      return;
+    }
+    setAuthLoading(true);
+    try {
+      const profile = await api.createGym({
+        gymName: authForm.gymName.trim(),
+        gymPhone: authForm.gymPhone.trim(),
+        gymEmail: authForm.gymEmail.trim() || undefined,
+        gymAddress: authForm.gymAddress.trim() || undefined,
+      });
+      setOwnerProfile(profile);
+      setRequiresGymSetup(false);
+      setDashboard(null);
+    } catch (cause) {
+      setError(errorMessage(cause));
     } finally {
       setAuthLoading(false);
     }
@@ -515,28 +600,33 @@ export default function App() {
             </Text>
             <View style={styles.authCard}>
               <Text style={styles.title}>
-                {registering ? "Create your gym" : "Welcome back"}
+                {registering
+                  ? firstUser ? "Set up FitFlow" : "Create your gym"
+                  : "Welcome back"}
               </Text>
               <Text style={styles.subtitle}>
                 {registering
-                  ? "Set up your gym workspace."
+                  ? firstUser
+                    ? "Create the first owner account and gym."
+                    : "Create an owner account for your gym."
                   : "Sign in to your gym workspace."}
               </Text>
               {registering && (
                 <>
                   <Field
-                    label="Gym name"
-                    value={authForm.gymName}
-                    onChangeText={(gymName) =>
-                      setAuthForm({ ...authForm, gymName })
-                    }
-                  />
-                  <Field
-                    label="Your name"
+                    label="Owner full name"
                     value={authForm.ownerName}
                     onChangeText={(ownerName) =>
                       setAuthForm({ ...authForm, ownerName })
                     }
+                  />
+                  <Field
+                    label="Owner phone"
+                    value={authForm.ownerPhone}
+                    onChangeText={(ownerPhone) =>
+                      setAuthForm({ ...authForm, ownerPhone })
+                    }
+                    keyboardType="phone-pad"
                   />
                 </>
               )}
@@ -555,13 +645,56 @@ export default function App() {
                 }
                 secureTextEntry
               />
+              {registering && (
+                <>
+                  <Field
+                    label="Confirm password"
+                    value={authForm.confirmPassword}
+                    onChangeText={(confirmPassword) =>
+                      setAuthForm({ ...authForm, confirmPassword })
+                    }
+                    secureTextEntry
+                  />
+                  <Field
+                    label="Gym name"
+                    value={authForm.gymName}
+                    onChangeText={(gymName) =>
+                      setAuthForm({ ...authForm, gymName })
+                    }
+                  />
+                  <Field
+                    label="Gym contact phone"
+                    value={authForm.gymPhone}
+                    onChangeText={(gymPhone) =>
+                      setAuthForm({ ...authForm, gymPhone })
+                    }
+                    keyboardType="phone-pad"
+                  />
+                  <Field
+                    label="Gym contact email (optional)"
+                    value={authForm.gymEmail}
+                    onChangeText={(gymEmail) =>
+                      setAuthForm({ ...authForm, gymEmail })
+                    }
+                    keyboardType="email-address"
+                    autoCapitalize="none"
+                  />
+                  <Field
+                    label="Gym address (optional)"
+                    value={authForm.gymAddress}
+                    onChangeText={(gymAddress) =>
+                      setAuthForm({ ...authForm, gymAddress })
+                    }
+                  />
+                </>
+              )}
               {!!error && <Text style={styles.error}>{error}</Text>}
               <Button
                 title={
                   authLoading
                     ? "Please wait..."
                     : registering
-                      ? "Create account"
+                      ? "Create owner account"
                       : "Sign in"
                 }
                 onPress={() => {
@@ -578,7 +711,9 @@ export default function App() {
                 <Text style={styles.switchAuth}>
                   {registering
                     ? "Already have an account? Sign in"
-                    : "New to FitFlow? Create a gym account"}
+                    : firstUser
+                      ? "First time here? Set up your gym"
+                      : "New to FitFlow? Create a gym account"}
                 </Text>
               </Pressable>
             </View>
@@ -588,6 +723,22 @@ export default function App() {
           </ScrollView>
         </KeyboardAvoidingView>
       </SafeAreaView>
+    );
+  }
+
+  if (requiresGymSetup) {
+    return (
+      <GymSetupScreen
+        gymName={authForm.gymName}
+        gymPhone={authForm.gymPhone}
+        gymEmail={authForm.gymEmail}
+        gymAddress={authForm.gymAddress}
+        onChange={(field, value) => setAuthForm((current) => ({ ...current, [field]: value }))}
+        onSubmit={() => void submitGymSetup()}
+        onLogout={() => void logout()}
+        loading={authLoading}
+        error={error}
+      />
     );
   }
 
@@ -772,6 +923,74 @@ export default function App() {
         config={confirm}
         onClose={() => setConfirm(null)}
       />
+    </SafeAreaView>
+  );
+}
+
+function GymSetupScreen({
+  gymName,
+  gymPhone,
+  gymEmail,
+  gymAddress,
+  onChange,
+  onSubmit,
+  onLogout,
+  loading,
+  error,
+}: {
+  gymName: string;
+  gymPhone: string;
+  gymEmail: string;
+  gymAddress: string;
+  onChange: (field: "gymName" | "gymPhone" | "gymEmail" | "gymAddress", value: string) => void;
+  onSubmit: () => void;
+  onLogout: () => void;
+  loading: boolean;
+  error: string;
+}) {
+  return (
+    <SafeAreaView style={styles.authScreen}>
+      <StatusBar barStyle="dark-content" />
+      <KeyboardAvoidingView
+        style={styles.authKeyboard}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
+      >
+        <ScrollView
+          contentContainerStyle={styles.authContent}
+          keyboardShouldPersistTaps="handled"
+        >
+          <View style={styles.brandMark}>
+            <Feather name="activity" size={25} color={colors.white} />
+          </View>
+          <Text style={styles.brand}>FitFlow</Text>
+          <View style={styles.authCard}>
+            <Text style={styles.title}>Set up your gym</Text>
+            <Text style={styles.subtitle}>
+              Add your gym details to continue to the dashboard.
+            </Text>
+            <Field label="Gym name" value={gymName} onChangeText={(value) => onChange("gymName", value)} />
+            <Field
+              label="Gym contact phone"
+              value={gymPhone}
+              onChangeText={(value) => onChange("gymPhone", value)}
+              keyboardType="phone-pad"
+            />
+            <Field
+              label="Gym contact email (optional)"
+              value={gymEmail}
+              onChangeText={(value) => onChange("gymEmail", value)}
+              keyboardType="email-address"
+              autoCapitalize="none"
+            />
+            <Field label="Gym address (optional)" value={gymAddress} onChangeText={(value) => onChange("gymAddress", value)} />
+            {!!error && <Text style={styles.error}>{error}</Text>}
+            <Button title={loading ? "Saving..." : "Create gym"} onPress={onSubmit} disabled={loading} />
+            <Pressable onPress={onLogout}>
+              <Text style={styles.switchAuth}>Sign out</Text>
+            </Pressable>
+          </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
@@ -1141,7 +1360,7 @@ function MembersScreen({
         })}
         {filtered.length === 0 && (
           <Empty
-            label={search ? "No members match your search." : "No members yet."}
+            label={search ? "No members match your search." : "No members added yet. Tap + Add to add your first member."}
           />
         )}
       </View>
@@ -1616,7 +1835,7 @@ function PaymentsScreen({
                 </View>
               </View>
             ))}
-            {!pendingInvoices.length && <Empty label="No outstanding invoices. All membership balances are paid." />}
+            {!pendingInvoices.length && <Empty label="No payments due right now. New invoices are created when you add a membership." />}
           </View>
         </>
       )}
@@ -1730,6 +1949,7 @@ function PaymentsScreen({
                 <DetailLine label="Reference" value={details.transactionReference || "—"} />
                 <DetailLine label="Membership" value={details.membership?.plan.name || "—"} />
                 <DetailLine label="Notes" value={details.notes || "—"} />
+                {!details.refunds?.length && <Text style={styles.paymentSectionCopy}>No refunds recorded yet.</Text>}
                 {(details.refunds ?? []).map((item) => (
                   <DetailLine key={item.id} label={`Refund · ${formatDate(item.createdAt)}`} value={`₹${Number(item.amount).toLocaleString("en-IN")} ${item.reason ?? ""}`} />
                 ))}
@@ -2068,7 +2288,7 @@ function PlansScreen({
             label={
               planSearch || statusFilter !== "ALL"
                 ? "No plans match your search."
-                : "Create a plan to start memberships"
+                : "No membership plans available yet. Tap + Add plan to create one."
             }
           />
         </View>

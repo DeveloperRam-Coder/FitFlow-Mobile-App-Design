@@ -8,6 +8,16 @@ const defaultApiHost = developmentHost ?? '10.0.2.2';
 const API_URL = (process.env.EXPO_PUBLIC_API_URL ?? `http://${defaultApiHost}:3000/api`).replace(/\/$/, '');
 const TOKEN_KEY = 'fitflow.accessToken';
 const TIMEOUT_MS = 15_000;
+let unauthorizedHandler: (() => void) | null = null;
+let gymSetupRequiredHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(handler: (() => void) | null) {
+  unauthorizedHandler = handler;
+}
+
+export function setGymSetupRequiredHandler(handler: (() => void) | null) {
+  gymSetupRequiredHandler = handler;
+}
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
@@ -124,9 +134,14 @@ export type RazorpayOrder = {
 
 export type OwnerProfile = {
   ownerName: string;
+  ownerPhone: string | null;
   email: string;
-  gymName: string;
-  gymId: string;
+  role: string;
+  gymName: string | null;
+  gymId: string | null;
+  gymPhone: string | null;
+  gymEmail: string | null;
+  gymAddress: string | null;
   createdAt: string;
 };
 
@@ -165,15 +180,43 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   }
 
   if (!response.ok) {
-    const body = await response.json().catch(() => null) as { message?: string | string[] } | null;
+    const bodyText = await response.text();
+    let body: { message?: string | string[] } | null = null;
+    try {
+      body = JSON.parse(bodyText) as { message?: string | string[] };
+    } catch {
+      body = null;
+    }
     const message = Array.isArray(body?.message) ? body.message.join(', ') : body?.message;
-    throw new ApiError(message ?? `Request failed (${response.status})`, response.status);
+    if (
+      response.status === 401 &&
+      token &&
+      !path.startsWith('/auth/login') &&
+      !path.startsWith('/auth/register')
+    ) {
+      await AsyncStorage.removeItem(TOKEN_KEY);
+      unauthorizedHandler?.();
+    }
+    if (
+      response.status === 403 &&
+      message === 'Set up your gym before accessing gym data'
+    ) {
+      gymSetupRequiredHandler?.();
+    }
+    const fallback = response.status >= 500
+      ? 'The server could not complete the request. Please try again.'
+      : `Request failed (${response.status})`;
+    const safeMessage = response.status >= 500 && response.status !== 503
+      ? fallback
+      : message ?? fallback;
+    throw new ApiError(safeMessage, response.status);
   }
   return response.json() as Promise<T>;
 }
 
 export const api = {
   hasSession: () => AsyncStorage.getItem(TOKEN_KEY).then((token) => Boolean(token)),
+  setupStatus: () => request<{ hasUsers: boolean }>('/auth/setup-status'),
   async login(email: string, password: string) {
     const result = await request<{ accessToken: string }>('/auth/login', {
       method: 'POST',
@@ -181,7 +224,20 @@ export const api = {
     });
     await AsyncStorage.setItem(TOKEN_KEY, result.accessToken);
   },
-  async register(input: { gymName: string; ownerName: string; email: string; password: string }) {
+  createGym: (input: {
+    gymName: string; gymPhone: string; gymEmail?: string; gymAddress?: string;
+  }) =>
+    request<OwnerProfile>('/auth/gym', { method: 'POST', body: JSON.stringify(input) }),
+  async register(input: {
+    gymName: string;
+    gymPhone: string;
+    gymEmail?: string;
+    gymAddress?: string;
+    ownerName: string;
+    ownerPhone: string;
+    email: string;
+    password: string;
+  }) {
     const result = await request<{ accessToken: string }>('/auth/register', {
       method: 'POST',
       body: JSON.stringify(input),

@@ -16,6 +16,8 @@ FitFlow is a multi-tenant gym operations app: an Expo React Native Android clien
 
 When updating an existing installation after a Prisma schema change, back up `server/prisma/fitflow.db`, run `npm run db:push` from `server/`, then restart the API before opening the client.
 
+On first launch, the app checks whether an owner account exists and offers account setup when the database is empty. Registration creates the owner and gym together; older owner accounts without a linked gym are sent to Gym Setup before any dashboard data is requested. Registration collects owner and gym contact details. This starter currently has no invitation or centralized-provisioning feature; deployments that require one should restrict `/api/auth/register` at the deployment boundary.
+
 The Android emulator uses `http://10.0.2.2:3000/api` by default. Payment invoices are derived from membership plan fees; transaction records remain in history, refunds are stored separately, and invoice overdue state is derived from the due date and outstanding balance.
 
 To enable Razorpay, set `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, and `RAZORPAY_WEBHOOK_SECRET` in the server environment and configure the provider webhook to call `/api/payments/razorpay/webhook`. Checkout payments are recorded as successful only after backend signature verification or a verified webhook.

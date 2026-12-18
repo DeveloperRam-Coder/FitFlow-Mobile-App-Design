@@ -5,6 +5,7 @@ import { MembershipsController } from './memberships.controller';
 import { PaymentsController, RazorpayWebhookController } from './payments.controller';
 import { PlansController } from './plans.controller';
 import { WorkflowsService } from './workflows.service';
+import { GymGuard } from '../auth/gym.guard';
 
 @Module({
   controllers: [
@@ -15,6 +16,6 @@ import { WorkflowsService } from './workflows.service';
     RazorpayWebhookController,
     DashboardController,
   ],
-  providers: [WorkflowsService],
+  providers: [WorkflowsService, GymGuard],
 })
 export class WorkflowsModule {}

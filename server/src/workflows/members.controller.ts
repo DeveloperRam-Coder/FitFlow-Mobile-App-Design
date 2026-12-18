@@ -4,6 +4,7 @@ import { Transform, Type } from 'class-transformer';
 import { AuthGuard } from '@nestjs/passport';
 import { Request } from 'express';
 import { AuthUser } from '../auth/jwt.strategy';
+import { GymGuard } from '../auth/gym.guard';
 import { WorkflowsService } from './workflows.service';
 
 const PAYMENT_METHODS = ['CASH', 'UPI', 'CARD', 'BANK_TRANSFER', 'NET_BANKING', 'WALLET', 'EMI', 'OTHER'] as const;
@@ -89,7 +90,7 @@ class CreateMembershipDto {
 type AuthRequest = Request & { user: AuthUser };
 
 @Controller('members')
-@UseGuards(AuthGuard('jwt'))
+@UseGuards(AuthGuard('jwt'), GymGuard)
 export class MembersController {
   constructor(private readonly workflows: WorkflowsService) {}
 

@@ -4,6 +4,7 @@ import { Request } from 'express';
 import { IsBoolean, IsDateString, IsIn, IsNumber, IsOptional, IsString, MaxLength, Min, MinLength } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { AuthUser } from '../auth/jwt.strategy';
+import { GymGuard } from '../auth/gym.guard';
 import { WorkflowsService } from './workflows.service';
 
 const PAYMENT_METHODS = ['CASH', 'UPI', 'CARD', 'BANK_TRANSFER', 'NET_BANKING', 'WALLET', 'EMI', 'OTHER', 'RAZORPAY'] as const;
@@ -135,7 +136,7 @@ class RazorpayVerifyDto {
 type AuthRequest = Request & { user: AuthUser };
 
 @Controller('payments')
-@UseGuards(AuthGuard('jwt'))
+@UseGuards(AuthGuard('jwt'), GymGuard)
 export class PaymentsController {
   constructor(private readonly workflows: WorkflowsService) {}
 

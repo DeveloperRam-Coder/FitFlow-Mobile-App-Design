@@ -4,6 +4,7 @@ import { Request } from 'express';
 import { IsBoolean, IsNumber, IsOptional, IsString, Min, MinLength } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { AuthUser } from '../auth/jwt.strategy';
+import { GymGuard } from '../auth/gym.guard';
 import { WorkflowsService } from './workflows.service';
 
 class CreatePlanDto {
@@ -60,7 +61,7 @@ class UpdatePlanDto {
 type AuthRequest = Request & { user: AuthUser };
 
 @Controller('plans')
-@UseGuards(AuthGuard('jwt'))
+@UseGuards(AuthGuard('jwt'), GymGuard)
 export class PlansController {
   constructor(private readonly workflows: WorkflowsService) {}
 

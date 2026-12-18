@@ -20,12 +20,54 @@ class RegisterDto {
   ownerName!: string;
 
   @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsString()
+  @MinLength(7)
+  ownerPhone!: string;
+
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsEmail()
   email!: string;
 
   @IsString()
-  @MinLength(7)
+  @MinLength(8)
   password!: string;
+
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsString()
+  @MinLength(7)
+  gymPhone!: string;
+
+  @IsOptional()
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsEmail()
+  gymEmail?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsString()
+  gymAddress?: string;
+}
+
+class GymSetupDto {
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsString()
+  @MinLength(2)
+  gymName!: string;
+
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsString()
+  @MinLength(7)
+  gymPhone!: string;
+
+  @IsOptional()
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsEmail()
+  gymEmail?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsString()
+  gymAddress?: string;
 }
 
 class LoginDto {
@@ -53,6 +95,28 @@ class UpdateProfileDto {
 
   @IsOptional()
   @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsString()
+  @MinLength(7)
+  ownerPhone?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsString()
+  @MinLength(7)
+  gymPhone?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsEmail()
+  gymEmail?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsString()
+  gymAddress?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsEmail()
   email?: string;
 
@@ -75,9 +139,20 @@ export class AuthController {
     return this.auth.register(body);
   }
 
+  @Get('setup-status')
+  setupStatus() {
+    return this.auth.setupStatus();
+  }
+
   @Post('login')
   login(@Body() body: LoginDto) {
     return this.auth.login(body);
+  }
+
+  @Post('gym')
+  @UseGuards(AuthGuard('jwt'))
+  createGym(@Req() req: AuthRequest, @Body() body: GymSetupDto) {
+    return this.auth.createGym(req.user.sub, body);
   }
 
   @Get('profile')

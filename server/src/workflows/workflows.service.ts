@@ -89,7 +89,7 @@ export class WorkflowsService {
           });
         }
       }
-      return transaction.member.findUniqueOrThrow({
+      const createdMember = await transaction.member.findUnique({
         where: { id: member.id },
         include: {
           memberships: {
@@ -99,6 +99,8 @@ export class WorkflowsService {
           },
         },
       });
+      if (!createdMember) throw new NotFoundException('Member could not be loaded after creation');
+      return createdMember;
     });
   }
 
@@ -374,10 +376,11 @@ export class WorkflowsService {
     if (payment.status !== 'RECORDED') {
       throw new ConflictException('Receipts are available only for successful payments');
     }
-    const gym = await this.prisma.gym.findUniqueOrThrow({
+    const gym = await this.prisma.gym.findUnique({
       where: { id: gymId },
       select: { name: true },
     });
+    if (!gym) throw new NotFoundException('Gym not found');
     let remainingBalance: number | null = null;
     if (payment.invoiceId) {
       const invoice = await this.prisma.invoice.findUnique({
@@ -679,10 +682,12 @@ export class WorkflowsService {
           idempotencyKey: input.idempotencyKey,
         },
       });
-      return transaction.payment.findUniqueOrThrow({
+      const createdPayment = await transaction.payment.findUnique({
         where: { id: created.id },
         include: { member: { select: { fullName: true } }, refunds: true },
       });
+      if (!createdPayment) throw new NotFoundException('Payment could not be loaded after creation');
+      return createdPayment;
     });
     return this.formatPayment(payment);
   }
@@ -709,10 +714,11 @@ export class WorkflowsService {
           reference: input.reference?.trim() || null,
         },
       });
-      const updated = await transaction.payment.findUniqueOrThrow({
+      const updated = await transaction.payment.findUnique({
         where: { id: paymentId },
         include: { member: { select: { fullName: true } }, refunds: true },
       });
+      if (!updated) throw new NotFoundException('Payment not found');
       return this.formatPayment(updated);
     });
   }
@@ -1052,8 +1058,9 @@ export class WorkflowsService {
         },
         take: 5,
       }),
-      this.prisma.gym.findUniqueOrThrow({ where: { id: gymId }, select: { name: true } }),
+      this.prisma.gym.findUnique({ where: { id: gymId }, select: { name: true } }),
     ]);
+    if (!gym) throw new NotFoundException('Gym not found');
     const recentPayments = recentPaymentRows.map((payment) => this.formatPayment(payment));
     return {
       totalMembers,
