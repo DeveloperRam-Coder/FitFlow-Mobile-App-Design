@@ -206,6 +206,7 @@ export class WorkflowsService {
   }) {
     const membership = await this.prisma.membership.findFirst({
       where: { id: membershipId, gymId },
+      include: { invoice: { include: { payments: { include: { refunds: true } } } } },
     });
     if (!membership) throw new NotFoundException('Membership not found');
     const plan = input.planId
@@ -222,15 +223,34 @@ export class WorkflowsService {
       throw new BadRequestException('Membership end date must be after its start date');
     }
 
-    const updated = await this.prisma.membership.update({
-      where: { id: membershipId },
-      data: {
-        ...(input.planId ? { planId: input.planId } : {}),
-        startDate,
-        endDate,
-        ...(input.status ? { status: input.status } : {}),
-      },
-      include: { plan: { select: { name: true, price: true } } },
+    const updated = await this.prisma.$transaction(async (transaction) => {
+      if (plan && membership.invoice) {
+        const paidAmount = membership.invoice.payments
+          .filter((payment) => payment.status === 'RECORDED')
+          .reduce((sum, payment) =>
+            sum + Number(payment.amount) - payment.refunds.reduce(
+              (refundSum, refund) => refundSum + Number(refund.amount),
+              0,
+            ),
+          0);
+        if (Number(plan.price) < Math.max(0, paidAmount)) {
+          throw new BadRequestException('The plan fee cannot be lower than the amount already paid');
+        }
+        await transaction.invoice.update({
+          where: { id: membership.invoice.id },
+          data: { amount: plan.price },
+        });
+      }
+      return transaction.membership.update({
+        where: { id: membershipId },
+        data: {
+          ...(input.planId ? { planId: input.planId } : {}),
+          startDate,
+          endDate,
+          ...(input.status ? { status: input.status } : {}),
+        },
+        include: { plan: { select: { name: true, price: true } } },
+      });
     });
     return {
       ...updated,

@@ -908,6 +908,7 @@ export default function App() {
       />
       <MembershipModal
         member={membershipMember}
+        visible={membershipMember !== null && confirm === null}
         plans={plans}
         onConfirmDialog={(config) => setConfirm(config)}
         onClose={() => setMembershipMember(null)}
@@ -1408,6 +1409,7 @@ function PaymentsScreen({
   const [error, setError] = useState("");
   const [selectedPayment, setSelectedPayment] = useState<Payment | null>(null);
   const [details, setDetails] = useState<Payment | null>(null);
+  const [showMoreDetails, setShowMoreDetails] = useState(false);
   const [receipt, setReceipt] = useState<PaymentReceipt | null>(null);
   const [refundAmount, setRefundAmount] = useState("");
   const [refundReason, setRefundReason] = useState("");
@@ -1498,6 +1500,7 @@ function PaymentsScreen({
   const openDetails = async (payment: Payment) => {
     setSelectedPayment(payment);
     setDetails(null);
+    setShowMoreDetails(false);
     setError("");
     setLoadingDetails(true);
     try {
@@ -1512,6 +1515,8 @@ function PaymentsScreen({
   const openReceipt = async (payment: Payment) => {
     setError("");
     try {
+      setSelectedPayment(null);
+      setDetails(null);
       setReceipt(await api.paymentReceipt(payment.id));
     } catch (cause) {
       setError(errorMessage(cause));
@@ -1931,7 +1936,7 @@ function PaymentsScreen({
         </View>
       )}
 
-      <Modal visible={selectedPayment !== null} transparent animationType="fade" onRequestClose={() => setSelectedPayment(null)}>
+      <Modal visible={selectedPayment !== null && receipt === null} transparent animationType="fade" onRequestClose={() => setSelectedPayment(null)}>
         <View style={styles.paymentModalShade}>
           <View style={styles.paymentModalCard}>
             <View style={styles.modalHeader}>
@@ -1940,33 +1945,61 @@ function PaymentsScreen({
             </View>
             {loadingDetails && <ActivityIndicator color={colors.green} />}
             {details && (
-              <ScrollView style={{ maxHeight: "80%" }}>
+              <View>
                 <Text style={styles.paymentDetailMember}>{details.member.fullName}</Text>
                 <Text style={styles.paymentDetailAmount}>₹{details.amount.toLocaleString("en-IN")}</Text>
                 <Text style={styles.paymentDetailSub}>{formatDate(details.paidAt)} · {details.method.replace(/_/g, " ")}</Text>
                 <DetailLine label="Transaction ID" value={details.id} />
                 <DetailLine label="Status" value={paymentStatusLabel(details.displayStatus ?? details.status)} />
-                <DetailLine label="Reference" value={details.transactionReference || "—"} />
-                <DetailLine label="Membership" value={details.membership?.plan.name || "—"} />
-                <DetailLine label="Notes" value={details.notes || "—"} />
-                {!details.refunds?.length && <Text style={styles.paymentSectionCopy}>No refunds recorded yet.</Text>}
-                {(details.refunds ?? []).map((item) => (
-                  <DetailLine key={item.id} label={`Refund · ${formatDate(item.createdAt)}`} value={`₹${Number(item.amount).toLocaleString("en-IN")} ${item.reason ?? ""}`} />
-                ))}
-                {details.status === "RECORDED" && (
+                {!!details.transactionReference && <DetailLine label="Reference" value={details.transactionReference} />}
+                {(details.refundedAmount ?? 0) > 0 && (
+                  <DetailLine label="Refunded" value={`₹${details.refundedAmount!.toLocaleString("en-IN")}`} />
+                )}
+                <Pressable
+                  onPress={() => setShowMoreDetails((value) => !value)}
+                  style={styles.paymentMoreDetails}
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: showMoreDetails }}
+                >
+                  <Text style={styles.sectionAction}>
+                    {showMoreDetails ? "Hide extra details" : "Show extra details"}
+                  </Text>
+                  <Feather
+                    name={showMoreDetails ? "chevron-up" : "chevron-down"}
+                    size={15}
+                    color={colors.green}
+                  />
+                </Pressable>
+                {showMoreDetails && (
                   <>
-                    <Button title="View receipt" compact onPress={() => void openReceipt(details)} />
-                    {details.member.phone && details.member.whatsappConsent && (
-                      <Button title={actionLoading ? "Sending..." : "Send WhatsApp confirmation"} compact onPress={() => void sendConfirmation()} disabled={actionLoading} />
+                    <DetailLine label="Membership" value={details.membership?.plan.name || "—"} />
+                    <DetailLine label="Notes" value={details.notes || "—"} />
+                    {!!details.refunds?.length && (
+                      <DetailLine
+                        label={`Latest refund · ${formatDate(details.refunds[0].createdAt)}`}
+                        value={`₹${Number(details.refunds[0].amount).toLocaleString("en-IN")} ${details.refunds[0].reason ?? ""}`}
+                      />
                     )}
-                    <Field label="Refund amount" value={refundAmount} onChangeText={setRefundAmount} keyboardType="decimal-pad" />
-                    <Field label="Refund reason (optional)" value={refundReason} onChangeText={setRefundReason} />
-                    <Button title={actionLoading ? "Processing..." : "Record refund"} compact onPress={() => void refund()} disabled={actionLoading || !refundAmount} />
-                    <Button title="Edit payment details" compact onPress={() => { setSelectedPayment(null); onEdit(details); }} />
-                    <Button title="Void payment" compact onPress={() => { setSelectedPayment(null); onVoid(details); }} />
                   </>
                 )}
-              </ScrollView>
+                {details.status === "RECORDED" && (
+                  <>
+                    <Field label="Refund amount" value={refundAmount} onChangeText={setRefundAmount} keyboardType="decimal-pad" />
+                    <Field label="Refund reason (optional)" value={refundReason} onChangeText={setRefundReason} />
+                    <View style={styles.popupActionRow}>
+                      <Button title={actionLoading ? "Processing..." : "Refund"} compact stretch onPress={() => void refund()} disabled={actionLoading || !refundAmount} />
+                      <Button title="Receipt" compact stretch onPress={() => void openReceipt(details)} />
+                    </View>
+                    <View style={styles.popupActionRow}>
+                      {details.member.phone && details.member.whatsappConsent && (
+                        <Button title={actionLoading ? "Sending..." : "WhatsApp"} compact stretch onPress={() => void sendConfirmation()} disabled={actionLoading} />
+                      )}
+                      <Button title="Edit" compact stretch onPress={() => { setSelectedPayment(null); onEdit(details); }} />
+                      <Button title="Void" compact stretch onPress={() => { setSelectedPayment(null); onVoid(details); }} />
+                    </View>
+                  </>
+                )}
+              </View>
             )}
           </View>
         </View>
@@ -2561,13 +2594,9 @@ function ProfileScreen({
       >
         <KeyboardAvoidingView
           style={styles.modalShade}
-          behavior={Platform.OS === "ios" ? "padding" : undefined}
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
         >
-          <ScrollView
-            style={{ maxHeight: "90%" }}
-            contentContainerStyle={styles.modalCard}
-            keyboardShouldPersistTaps="handled"
-          >
+          <View style={[styles.modalCard, styles.popupCard]}>
             <View style={styles.modalHeader}>
               <Text style={styles.title}>Edit profile</Text>
               <Pressable onPress={() => setEditing(false)}>
@@ -2599,7 +2628,7 @@ function ProfileScreen({
               }}
               disabled={saving}
             />
-          </ScrollView>
+          </View>
         </KeyboardAvoidingView>
       </Modal>
 
@@ -2611,9 +2640,9 @@ function ProfileScreen({
       >
         <KeyboardAvoidingView
           style={styles.modalShade}
-          behavior={Platform.OS === "ios" ? "padding" : undefined}
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
         >
-          <View style={styles.modalCard}>
+          <View style={[styles.modalCard, styles.popupCard]}>
             <View style={styles.modalHeader}>
               <Text style={styles.title}>Change password</Text>
               <Pressable onPress={() => setChangingPassword(false)}>
@@ -2720,12 +2749,36 @@ function EntryModal({
   onSubmit: () => void;
 }) {
   const [memberSearch, setMemberSearch] = useState("");
+  const [invoiceSearch, setInvoiceSearch] = useState("");
   const [paymentMethod, setPaymentMethod] = useState<Payment["method"]>("CASH");
   const [showPaymentOptions, setShowPaymentOptions] = useState(false);
   const selectedMember = members.find((member) => member.id === form.memberId);
   const memberInvoices = pendingInvoices.filter((invoice) => invoice.member.id === form.memberId);
+  const matchingInvoices = memberInvoices.filter((invoice) =>
+    invoice.planName.toLowerCase().includes(invoiceSearch.trim().toLowerCase()),
+  );
+  const matchingMembers = members.filter((member) =>
+    `${member.fullName} ${member.phone}`
+      .toLowerCase()
+      .includes(memberSearch.trim().toLowerCase()),
+  );
   const selectedPaymentInvoice = memberInvoices.find((invoice) => invoice.id === form.invoiceId);
   const amountValue = Number(form.amount);
+  const memberInvalid = type === "member" && (
+    (form.fullName ?? "").trim().length < 2 ||
+    (form.phone ?? "").trim().length < 7
+  );
+  const editMemberInvalid = type === "editMember" && (
+    (form.fullName ?? "").trim().length < 2 ||
+    (form.phone ?? "").trim().length < 7
+  );
+  const planInvalid = (type === "plan" || type === "editPlan") && (
+    (form.name ?? "").trim().length < 2 ||
+    !Number.isFinite(Number(form.durationDays)) ||
+    Number(form.durationDays) < 1 ||
+    !Number.isFinite(Number(form.price)) ||
+    Number(form.price) <= 0
+  );
   const paymentInvalid = type === "payment" && (
     !form.memberId ||
     !Number.isFinite(amountValue) ||
@@ -2750,6 +2803,7 @@ function EntryModal({
       });
       setPaymentMethod((form.method as Payment["method"]) || "CASH");
       setMemberSearch("");
+      setInvoiceSearch("");
       setShowPaymentOptions(false);
     }
     if (type === "editPayment" && form.method)
@@ -2780,13 +2834,9 @@ function EntryModal({
     >
       <KeyboardAvoidingView
         style={styles.modalShade}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
       >
-        <ScrollView
-          style={{ maxHeight: "90%" }}
-          contentContainerStyle={styles.modalCard}
-          keyboardShouldPersistTaps="handled"
-        >
+        <View style={[styles.modalCard, styles.popupCard]}>
           <View style={styles.modalHeader}>
             <Text style={styles.title}>{title}</Text>
             <Pressable onPress={onClose}>
@@ -2964,22 +3014,14 @@ function EntryModal({
                 onChangeText={setMemberSearch}
                 placeholder="Type a member name or phone"
               />
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                style={styles.choiceScroll}
-              >
-                {members
-                  .filter((member) =>
-                    `${member.fullName} ${member.phone}`
-                      .toLowerCase()
-                      .includes(memberSearch.toLowerCase()),
-                  )
+              <View style={[styles.methods, styles.popupChoices]}>
+                {matchingMembers.slice(0, 4)
                   .map((member) => (
                     <Pressable
                       key={member.id}
                       onPress={() => {
                         const invoice = pendingInvoices.find((item) => item.member.id === member.id);
+                        setInvoiceSearch("");
                         setForm({
                           ...form,
                           memberId: member.id,
@@ -3002,15 +3044,26 @@ function EntryModal({
                       </Text>
                     </Pressable>
                   ))}
-              </ScrollView>
+              </View>
+              {matchingMembers.length > 4 && (
+                <Text style={styles.helper}>Showing 4 matches. Refine the name or phone to find another member.</Text>
+              )}
               {selectedMember && (
                 <>
                   <Text style={styles.fieldLabel}>MEMBERSHIP BALANCE</Text>
                   {memberInvoices.length ? (
                     <>
                       <Text style={styles.helper}>Choose which membership this payment is for.</Text>
-                    <View style={styles.methods}>
-                      {memberInvoices.map((invoice) => (
+                      {memberInvoices.length > 3 && (
+                        <Field
+                          label="Find membership"
+                          value={invoiceSearch}
+                          onChangeText={setInvoiceSearch}
+                          placeholder="Type a plan name"
+                        />
+                      )}
+                    <View style={[styles.methods, styles.popupChoices]}>
+                      {matchingInvoices.slice(0, 3).map((invoice) => (
                         <Pressable
                           key={invoice.id}
                           onPress={() => setForm({
@@ -3034,6 +3087,9 @@ function EntryModal({
                         </Pressable>
                       ))}
                     </View>
+                      {matchingInvoices.length > 3 && (
+                        <Text style={styles.helper}>Showing 3 matches. Refine the plan name to find another membership.</Text>
+                      )}
                     </>
                   ) : (
                     <Text style={styles.helper}>
@@ -3041,11 +3097,9 @@ function EntryModal({
                     </Text>
                   )}
                   {selectedPaymentInvoice && (
-                    <View style={styles.balancePreview}>
-                      <DetailLine label="Full membership fee" value={`₹${selectedPaymentInvoice.totalFee.toLocaleString("en-IN")}`} />
-                      <DetailLine label="Paid so far" value={`₹${selectedPaymentInvoice.paidAmount.toLocaleString("en-IN")}`} />
-                      <DetailLine label="Left to pay" value={`₹${selectedPaymentInvoice.balance.toLocaleString("en-IN")}`} />
-                    </View>
+                    <Text style={styles.helper}>
+                      ₹{selectedPaymentInvoice.balance.toLocaleString("en-IN")} remains on this membership.
+                    </Text>
                   )}
                   <Field
                     label="Amount received (₹)"
@@ -3187,9 +3241,9 @@ function EntryModal({
                           : "Save payment"
             }
             onPress={onSubmit}
-            disabled={saving || Boolean(paymentInvalid)}
+            disabled={saving || memberInvalid || editMemberInvalid || planInvalid || paymentInvalid}
           />
-        </ScrollView>
+        </View>
       </KeyboardAvoidingView>
     </Modal>
   );
@@ -3197,6 +3251,7 @@ function EntryModal({
 
 function MembershipModal({
   member,
+  visible,
   plans,
   onConfirmDialog,
   onClose,
@@ -3204,6 +3259,7 @@ function MembershipModal({
   onSaved,
 }: {
   member: Member | null;
+  visible: boolean;
   plans: Plan[];
   onConfirmDialog: (config: ConfirmConfig) => void;
   onClose: () => void;
@@ -3216,8 +3272,12 @@ function MembershipModal({
   const [editing, setEditing] = useState<Membership | null>(null);
   const [form, setForm] = useState<Record<string, string>>({});
   const [paymentMethod, setPaymentMethod] = useState<Payment["method"]>("CASH");
+  const [planSearch, setPlanSearch] = useState("");
   const mutationLock = useRef(false);
   const activePlans = plans.filter((p) => p.isActive);
+  const matchingPlans = activePlans.filter((plan) =>
+    plan.name.toLowerCase().includes(planSearch.trim().toLowerCase()),
+  );
 
   useEffect(() => {
     if (!member) return;
@@ -3225,6 +3285,7 @@ function MembershipModal({
     setMemberships([]);
     setForm({});
     setEditing(null);
+    setPlanSearch("");
     setLoading(true);
     api
       .memberships(member.id)
@@ -3307,17 +3368,16 @@ function MembershipModal({
 
   return (
     <Modal
-      visible={member !== null}
+      visible={visible}
       transparent
       animationType="slide"
       onRequestClose={onClose}
     >
       <KeyboardAvoidingView
         style={styles.modalShade}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
       >
-        <View style={[styles.modalCard, { maxHeight: "90%" }]}>
-          <ScrollView keyboardShouldPersistTaps="handled">
+        <View style={[styles.modalCard, styles.popupCard]}>
             <View style={styles.modalHeader}>
               <Text style={styles.title}>
                 Memberships \u00b7 {member?.fullName}
@@ -3332,7 +3392,7 @@ function MembershipModal({
               <Empty label="No memberships yet" />
             ) : (
               <View style={styles.panel}>
-                {memberships.map((ms, index) => {
+                {memberships.slice(0, 2).map((ms, index) => {
                   const expired =
                     ms.status === "EXPIRED" ||
                     (ms.status === "CANCELLED" &&
@@ -3409,6 +3469,11 @@ function MembershipModal({
                     </View>
                   );
                 })}
+                {memberships.length > 2 && (
+                  <Text style={styles.helper}>
+                    Showing the 2 most recent of {memberships.length} memberships.
+                  </Text>
+                )}
               </View>
             )}
             <SectionTitle
@@ -3421,8 +3486,16 @@ function MembershipModal({
             ) : (
               <>
                 <Text style={styles.fieldLabel}>PLAN</Text>
+                {activePlans.length > 4 && (
+                  <Field
+                    label="Find a plan"
+                    value={planSearch}
+                    onChangeText={setPlanSearch}
+                    placeholder="Type a plan name"
+                  />
+                )}
                 <View style={styles.methods}>
-                  {activePlans.map((plan) => (
+                  {matchingPlans.slice(0, 4).map((plan) => (
                     <Pressable
                       key={plan.id}
                       onPress={() => setForm({ ...form, planId: plan.id })}
@@ -3443,6 +3516,9 @@ function MembershipModal({
                     </Pressable>
                   ))}
                 </View>
+                {matchingPlans.length > 4 && (
+                  <Text style={styles.helper}>Showing 4 matches. Refine the name to find another plan.</Text>
+                )}
                 {editing ? (
                   <>
                     <Text style={styles.helper}>
@@ -3529,7 +3605,6 @@ function MembershipModal({
                 )}
               </>
             )}
-          </ScrollView>
         </View>
       </KeyboardAvoidingView>
     </Modal>
@@ -3545,6 +3620,11 @@ function MemberHistoryModal({
   payments: Payment[];
   onClose: () => void;
 }) {
+  const [historySection, setHistorySection] = useState<"Summary" | "Memberships" | "Payments">("Summary");
+  useEffect(() => {
+    setHistorySection("Summary");
+  }, [member?.id]);
+
   // Filter by both member.id fields for reliability
   const memberPayments = payments.filter(
     (p) => p.member.id === member?.id || p.memberId === member?.id,
@@ -3552,7 +3632,6 @@ function MemberHistoryModal({
   const recorded = memberPayments.filter((p) => p.status === "RECORDED");
   const voided = memberPayments.filter((p) => p.status === "VOID");
   const totalPaid = recorded.reduce((s, p) => s + p.amount, 0);
-  const lastPayment = recorded[0];
   const activeMembership = member?.memberships?.find((ms) => ms.status === "ACTIVE");
 
   // Months since joining
@@ -3567,29 +3646,6 @@ function MemberHistoryModal({
       )
     : 0;
 
-  // Monthly breakdown: group recorded payments by month
-  const monthlyMap = new Map<string, number>();
-  recorded.forEach((p) => {
-    const d = new Date(p.paidAt);
-    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-    monthlyMap.set(key, (monthlyMap.get(key) ?? 0) + p.amount);
-  });
-  // Build list of all months from join to now
-  const monthlyRows: { label: string; amount: number }[] = [];
-  if (joinedAt) {
-    const now = new Date();
-    const cur = new Date(joinedAt.getFullYear(), joinedAt.getMonth(), 1);
-    while (cur <= now) {
-      const key = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, "0")}`;
-      monthlyRows.push({
-        label: cur.toLocaleDateString("en-IN", { month: "short", year: "numeric" }),
-        amount: monthlyMap.get(key) ?? 0,
-      });
-      cur.setMonth(cur.getMonth() + 1);
-    }
-    monthlyRows.reverse(); // newest first
-  }
-
   return (
     <Modal
       visible={member !== null}
@@ -3599,10 +3655,9 @@ function MemberHistoryModal({
     >
       <KeyboardAvoidingView
         style={styles.modalShade}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
       >
-        <View style={[styles.modalCard, { maxHeight: "92%" }]}>
-          <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+        <View style={[styles.modalCard, styles.popupCard]}>
             <View style={styles.modalHeader}>
               <Text style={styles.title}>Member History</Text>
               <Pressable onPress={onClose}>
@@ -3610,7 +3665,8 @@ function MemberHistoryModal({
               </Pressable>
             </View>
 
-            {/* Profile card */}
+            {historySection === "Summary" && (
+              <>
             <View style={styles.historyProfileCard}>
               <View style={styles.profileAvatarLarge}>
                 <Text style={styles.profileAvatarText}>
@@ -3666,9 +3722,24 @@ function MemberHistoryModal({
                 <Text style={styles.historyStatLabel}>Months</Text>
               </View>
             </View>
+              </>
+            )}
 
-            {/* Active membership */}
-            {activeMembership && (
+            <View style={styles.historyTabs}>
+              {(["Summary", "Memberships", "Payments"] as const).map((section) => (
+                <Pressable
+                  key={section}
+                  onPress={() => setHistorySection(section)}
+                  style={[styles.historyTab, historySection === section && styles.historyTabActive]}
+                >
+                  <Text style={[styles.historyTabText, historySection === section && styles.historyTabTextActive]}>
+                    {section}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+
+            {historySection === "Summary" && activeMembership && (
               <>
                 <SectionTitle title="Active membership" />
                 <View style={styles.panel}>
@@ -3712,42 +3783,14 @@ function MemberHistoryModal({
               </>
             )}
 
-            {/* Monthly fee tracker */}
-            {monthlyRows.length > 0 && (
+            {historySection === "Memberships" && (
               <>
-                <SectionTitle title="Monthly fee tracker" />
+                <SectionTitle title={`All memberships (${member?.memberships?.length ?? 0})`} />
                 <View style={styles.panel}>
-                  {monthlyRows.map((row, i) => (
-                    <View key={row.label} style={[styles.listRow, i > 0 && styles.rowBorder]}>
-                      <View style={[styles.roundIcon, { backgroundColor: row.amount > 0 ? colors.mint : "#FCE9E7" }]}>
-                        <Feather
-                          name={row.amount > 0 ? "check" : "alert-circle"}
-                          size={14}
-                          color={row.amount > 0 ? colors.green : colors.red}
-                        />
-                      </View>
-                      <View style={styles.rowMain}>
-                        <Text style={styles.rowTitle}>{row.label}</Text>
-                        <Text style={styles.rowSub}>
-                          {row.amount > 0 ? "Fee collected" : "No payment recorded"}
-                        </Text>
-                      </View>
-                      <Text style={[styles.money, row.amount === 0 && styles.inactiveText]}>
-                        {row.amount > 0 ? `₹${row.amount.toLocaleString("en-IN")}` : "—"}
-                      </Text>
-                    </View>
-                  ))}
-                </View>
-              </>
-            )}
-
-            {/* Membership history */}
-            <SectionTitle title={`All memberships (${member?.memberships?.length ?? 0})`} />
-            <View style={styles.panel}>
               {(member?.memberships ?? []).length === 0 ? (
                 <Empty label="No memberships yet" />
               ) : (
-                (member?.memberships ?? []).map((ms, i) => (
+                (member?.memberships ?? []).slice(0, 4).map((ms, i) => (
                   <View key={ms.id} style={[styles.listRow, i > 0 && styles.rowBorder]}>
                     <View style={[
                       styles.roundIcon,
@@ -3777,19 +3820,20 @@ function MemberHistoryModal({
                 ))
               )}
             </View>
-
-            {/* Payment history */}
-            <SectionTitle title={`Payment history (${memberPayments.length})`} />
-            {lastPayment && (
-              <Text style={[styles.rowSub, { marginBottom: 8 }]}>
-                Last payment: {formatDate(lastPayment.paidAt)}
-              </Text>
+                {(member?.memberships?.length ?? 0) > 4 && (
+                  <Text style={styles.helper}>Showing the 4 most recent memberships.</Text>
+                )}
+              </>
             )}
-            <View style={styles.panel}>
+
+            {historySection === "Payments" && (
+              <>
+                <SectionTitle title={`Payment history (${memberPayments.length})`} />
+                <View style={styles.panel}>
               {memberPayments.length === 0 ? (
                 <Empty label="No payments recorded" />
               ) : (
-                memberPayments.map((p, i) => (
+                memberPayments.slice(0, 4).map((p, i) => (
                   <View key={p.id} style={[styles.listRow, i > 0 && styles.rowBorder]}>
                     <View style={[
                       styles.roundIcon,
@@ -3822,12 +3866,16 @@ function MemberHistoryModal({
                 ))
               )}
             </View>
+                {memberPayments.length > 4 && (
+                  <Text style={styles.helper}>Showing the 4 most recent payments.</Text>
+                )}
             {voided.length > 0 && (
               <Text style={[styles.rowSub, { marginTop: 8, textAlign: "center" }]}>
                 {voided.length} voided payment{voided.length !== 1 ? "s" : ""} excluded from total
               </Text>
             )}
-          </ScrollView>
+              </>
+            )}
         </View>
       </KeyboardAvoidingView>
     </Modal>
@@ -3927,11 +3975,13 @@ function Button({
   title,
   onPress,
   compact = false,
+  stretch = false,
   disabled = false,
 }: {
   title: string;
   onPress: () => void;
   compact?: boolean;
+  stretch?: boolean;
   disabled?: boolean;
 }) {
   return (
@@ -3941,6 +3991,7 @@ function Button({
       style={[
         styles.button,
         compact && styles.buttonCompact,
+        stretch && styles.popupActionButton,
         disabled && styles.buttonDisabled,
       ]}
     >
@@ -4430,8 +4481,10 @@ const styles = StyleSheet.create({
   inactiveText: { color: colors.muted, fontSize: 11 },
   modalShade: {
     flex: 1,
-    justifyContent: "flex-end",
+    justifyContent: "center",
     backgroundColor: "#00000066",
+    paddingHorizontal: 12,
+    paddingVertical: 24,
   },
   confirmOverlay: {
     flex: 1,
@@ -4446,10 +4499,12 @@ const styles = StyleSheet.create({
   confirmCard: {
     width: "100%",
     maxWidth: 380,
+    maxHeight: "90%",
     alignItems: "center",
     backgroundColor: colors.white,
     borderRadius: 22,
     padding: 22,
+    overflow: "hidden",
     borderWidth: 1,
     borderColor: colors.line,
   },
@@ -4516,10 +4571,26 @@ const styles = StyleSheet.create({
   },
   modalCard: {
     backgroundColor: colors.canvas,
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
+    borderRadius: 24,
     padding: 20,
-    paddingBottom: 32,
+    paddingBottom: 22,
+  },
+  popupCard: {
+    width: "100%",
+    maxHeight: "90%",
+    overflow: "hidden",
+  },
+  popupChoices: {
+    marginTop: 6,
+  },
+  popupActionRow: {
+    flexDirection: "row",
+    gap: 8,
+    marginTop: 8,
+  },
+  popupActionButton: {
+    flex: 1,
+    minWidth: 0,
   },
   modalHeader: {
     flexDirection: "row",
@@ -4554,19 +4625,12 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
   consentText: { color: colors.muted, fontSize: 11, flex: 1, lineHeight: 16 },
-  balancePreview: {
-    backgroundColor: colors.canvas,
-    borderRadius: 12,
-    paddingHorizontal: 10,
-    marginTop: 8,
-  },
   paymentFormWarning: {
     color: colors.orange,
     fontSize: 11,
     lineHeight: 16,
     marginTop: 7,
   },
-  choiceScroll: { flexGrow: 0, marginTop: 2, marginBottom: 12 },
   choice: {
     borderRadius: 9,
     paddingHorizontal: 11,
@@ -4810,19 +4874,28 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: "center",
     backgroundColor: "#00000066",
-    paddingHorizontal: 20,
+    paddingHorizontal: 16,
+    paddingVertical: 24,
   },
   paymentModalCard: {
-    maxHeight: "88%",
+    width: "100%",
+    maxHeight: "90%",
     backgroundColor: colors.white,
     borderRadius: 20,
     padding: 18,
     borderWidth: 1,
     borderColor: colors.line,
+    overflow: "hidden",
   },
   paymentDetailMember: { color: colors.ink, fontSize: 18, fontWeight: "800", marginTop: 8 },
   paymentDetailAmount: { color: colors.green, fontSize: 30, fontWeight: "800", marginTop: 8 },
   paymentDetailSub: { color: colors.muted, fontSize: 11, marginTop: 3, marginBottom: 12 },
+  paymentMoreDetails: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingVertical: 8,
+  },
   paymentDetailLine: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -4957,6 +5030,33 @@ const styles = StyleSheet.create({
     borderColor: colors.line,
     marginTop: 12,
     paddingVertical: 14,
+  },
+  historyTabs: {
+    flexDirection: "row",
+    gap: 7,
+    marginTop: 12,
+  },
+  historyTab: {
+    flex: 1,
+    minHeight: 38,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.white,
+  },
+  historyTabActive: {
+    borderColor: colors.green,
+    backgroundColor: colors.green,
+  },
+  historyTabText: {
+    color: colors.muted,
+    fontSize: 11,
+    fontWeight: "700",
+  },
+  historyTabTextActive: {
+    color: colors.white,
   },
   historyStatItem: {
     flex: 1,

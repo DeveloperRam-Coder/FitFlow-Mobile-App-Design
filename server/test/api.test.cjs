@@ -286,6 +286,24 @@ test('serves authenticated gym workflows with tenant isolation', async (t) => {
   });
   assert.equal((await reactivatedMembershipResponse.json()).status, 'ACTIVE');
 
+  const secondPlanResponse = await request(baseUrl, '/plans', {
+    method: 'POST',
+    token: owner.token,
+    body: { name: 'Quarterly', durationDays: 90, price: 2499 },
+  });
+  assert.equal(secondPlanResponse.status, 201);
+  const secondPlan = await secondPlanResponse.json();
+  const changedPlanResponse = await request(baseUrl, `/memberships/${renewedMembership.id}`, {
+    method: 'PATCH',
+    token: owner.token,
+    body: { planId: secondPlan.id },
+  });
+  assert.equal(changedPlanResponse.status, 200);
+  const changedInvoice = (await (await request(baseUrl, '/payments/pending', {
+    token: owner.token,
+  })).json()).find((invoice) => invoice.membershipId === renewedMembership.id);
+  assert.equal(changedInvoice.totalFee, 2499);
+
   const memberList = await request(baseUrl, '/members', { token: owner.token });
   assert.equal(memberList.status, 200);
   assert.equal((await memberList.json()).length, 1);
@@ -351,7 +369,7 @@ test('serves authenticated gym workflows with tenant isolation', async (t) => {
   assert.equal(receiptResponse.status, 200);
   const receipt = await receiptResponse.json();
   assert.equal(receipt.payment.amount, 150);
-  assert.equal(receipt.remainingBalance, 974);
+  assert.equal(receipt.remainingBalance, 2274);
   const statsResponse = await request(baseUrl, '/payments/stats', { token: owner.token });
   assert.equal((await statsResponse.json()).totalCollected, 1224);
   const refundResponse = await request(baseUrl, `/payments/${payment.id}/refunds`, {
