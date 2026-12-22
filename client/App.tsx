@@ -744,7 +744,7 @@ export default function App() {
 
   return (
     <SafeAreaView style={styles.app} edges={["top", "left", "right"]}>
-      <StatusBar barStyle="dark-content" backgroundColor={colors.canvas} />
+      <StatusBar barStyle="dark-content" />
       <View style={styles.topbar}>
         <View style={styles.brandRow}>
           <View style={styles.smallMark}>
@@ -847,6 +847,13 @@ export default function App() {
               payments={payments}
               onProfileUpdated={(p) => setOwnerProfile(p)}
               onConfirmDialog={(config) => setConfirm(config)}
+              onAccountDeleted={() => {
+                setAuthenticated(false);
+                setDashboard(null);
+                setOwnerProfile(null);
+                setRegistering(false);
+                setError("");
+              }}
               onLogout={() =>
                 setConfirm({
                   icon: "log-out",
@@ -2351,6 +2358,7 @@ function ProfileScreen({
   payments,
   onProfileUpdated,
   onConfirmDialog,
+  onAccountDeleted,
   onLogout,
 }: {
   profile: OwnerProfile | null;
@@ -2360,10 +2368,13 @@ function ProfileScreen({
   payments: Payment[];
   onProfileUpdated: (p: OwnerProfile) => void;
   onConfirmDialog: (config: ConfirmConfig) => void;
+  onAccountDeleted: () => void;
   onLogout: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [changingPassword, setChangingPassword] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [deletePassword, setDeletePassword] = useState("");
   const [form, setForm] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [localError, setLocalError] = useState("");
@@ -2427,6 +2438,33 @@ function ProfileScreen({
         confirmText: "Got it",
         cancelText: null,
         onConfirm: () => {},
+      });
+    } catch (e) {
+      setLocalError(errorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const deleteAccount = async () => {
+    if (!deletePassword) {
+      setLocalError("Enter your current password to delete the account.");
+      return;
+    }
+    setSaving(true);
+    setLocalError("");
+    try {
+      await api.deleteAccount(deletePassword);
+      await api.logout();
+      setDeletingAccount(false);
+      onConfirmDialog({
+        icon: "check-circle",
+        iconColor: colors.green,
+        title: "Account deleted",
+        message: "Your account and gym data have been permanently deleted.",
+        confirmText: "Done",
+        cancelText: null,
+        onConfirm: onAccountDeleted,
       });
     } catch (e) {
       setLocalError(errorMessage(e));
@@ -2572,6 +2610,25 @@ function ProfileScreen({
         </Pressable>
         <Pressable
           style={[styles.featureRow, styles.rowBorder]}
+          onPress={() => {
+            setDeletePassword("");
+            setLocalError("");
+            setDeletingAccount(true);
+          }}
+        >
+          <View style={[styles.roundIcon, { backgroundColor: "#FCE9E7" }]}>
+            <Feather name="trash-2" size={15} color={colors.red} />
+          </View>
+          <View style={styles.rowMain}>
+            <Text style={[styles.rowTitle, { color: colors.red }]}>
+              Delete account
+            </Text>
+            <Text style={styles.rowSub}>Permanently erase your account and gym data</Text>
+          </View>
+          <Feather name="chevron-right" size={16} color={colors.muted} />
+        </Pressable>
+        <Pressable
+          style={[styles.featureRow, styles.rowBorder]}
           onPress={confirmLogout}
         >
           <View style={[styles.roundIcon, { backgroundColor: "#FCE9E7" }]}>
@@ -2674,6 +2731,44 @@ function ProfileScreen({
                 void savePassword();
               }}
               disabled={saving}
+            />
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+      <Modal
+        visible={deletingAccount}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setDeletingAccount(false)}
+      >
+        <KeyboardAvoidingView
+          style={styles.modalShade}
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
+        >
+          <View style={[styles.modalCard, styles.popupCard]}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.title}>Delete account permanently?</Text>
+              <Pressable onPress={() => setDeletingAccount(false)}>
+                <Feather name="x" size={22} color={colors.muted} />
+              </Pressable>
+            </View>
+            <Text style={styles.confirmMessage}>
+              This permanently deletes the owner account and all gym members,
+              plans, memberships, payments, invoices, and refunds.
+            </Text>
+            <Field
+              label="Current password"
+              value={deletePassword}
+              onChangeText={setDeletePassword}
+              secureTextEntry
+            />
+            {!!localError && <Text style={styles.error}>{localError}</Text>}
+            <Button
+              title={saving ? "Deleting..." : "Delete permanently"}
+              onPress={() => {
+                void deleteAccount();
+              }}
+              disabled={saving || !deletePassword}
             />
           </View>
         </KeyboardAvoidingView>
@@ -4493,7 +4588,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 24,
   },
   confirmBackdrop: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: "#00000066",
   },
   confirmCard: {

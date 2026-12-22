@@ -85,13 +85,13 @@ android {
     ndkVersion rootProject.ext.ndkVersion
 
     buildToolsVersion rootProject.ext.buildToolsVersion
-    compileSdk rootProject.ext.compileSdkVersion
+    compileSdkVersion 36
 
     namespace 'com.fitflow.gym'
     defaultConfig {
         applicationId 'com.fitflow.gym'
         minSdkVersion rootProject.ext.minSdkVersion
-        targetSdkVersion rootProject.ext.targetSdkVersion
+        targetSdkVersion 36
         versionCode 1
         versionName "1.0.0"
 
@@ -104,15 +104,28 @@ android {
             keyAlias 'androiddebugkey'
             keyPassword 'android'
         }
+        release {
+            def releaseStoreFile = System.getenv("ANDROID_KEYSTORE_PATH")
+                ?: findProperty("android.releaseStoreFile")
+            def releaseStorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                ?: findProperty("android.releaseStorePassword")
+            def releaseKeyAlias = System.getenv("ANDROID_KEY_ALIAS")
+                ?: findProperty("android.releaseKeyAlias")
+            def releaseKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+                ?: findProperty("android.releaseKeyPassword")
+
+            if (releaseStoreFile) storeFile file(releaseStoreFile)
+            if (releaseStorePassword) storePassword releaseStorePassword
+            if (releaseKeyAlias) keyAlias releaseKeyAlias
+            if (releaseKeyPassword) keyPassword releaseKeyPassword
+        }
     }
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
         }
         release {
-            // Caution! In production, you need to generate your own keystore file.
-            // see https://reactnative.dev/docs/signed-apk-android.
-            signingConfig signingConfigs.debug
+            signingConfig signingConfigs.release
             def enableShrinkResources = findProperty('android.enableShrinkResourcesInReleaseBuilds') ?: 'false'
             shrinkResources enableShrinkResources.toBoolean()
             minifyEnabled enableMinifyInReleaseBuilds

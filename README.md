@@ -36,6 +36,94 @@ To add repeatable sample data to a local gym, run `npm run db:seed:demo -- --con
 
 From `server/`, run `npm test` to build the API and run isolated API integration tests. From `client/`, run `npm run typecheck`.
 
+## Production configuration
+
+- Set `EXPO_PUBLIC_API_URL` to a public HTTPS API origin.
+- Set a unique `JWT_SECRET` and `NODE_ENV=production`.
+- Set `CORS_ORIGINS` to the exact allowed web origins, or leave it empty for native-only API access.
+- Set `ALLOW_PUBLIC_REGISTRATION=false` after the bootstrap owner account exists.
+- Use `npm run db:migrate:deploy` for migration-based deployments.
+- Configure a private Android upload/release key with `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`, or the equivalent protected EAS credentials.
+
 ## Notes
 
 The example Starter/Growth/Pro SaaS prices from the product brief (₹499 / ₹999 / ₹1,499 monthly) are proposed, not market-verified. This repository is a runnable starter implementation, not a deployed service. Set strong production secrets and configure HTTPS and database backups before production use.
+
+------------------------------------------------------------------------------------
+
+# FitFlow
+
+FitFlow is a fitness management application built to simplify gym operations, member management and daily business activities.
+
+## Project Structure
+
+- `client/` – React Native mobile application built with Expo and TypeScript.
+- `server/` – NestJS backend and REST APIs.
+- `docs/` – Architecture, API and deployment documentation.
+
+## Technology Stack
+
+### Frontend
+- React Native
+- Expo
+- TypeScript
+
+### Backend
+- NestJS
+- Node.js
+- Prisma ORM
+- Database configured through environment variables
+
+## Getting Started
+
+### 1. Clone Repository
+
+```bash
+git clone YOUR_GITHUB_REPOSITORY_URL
+cd FitFlow-Mobile-App-Design
+```
+
+### 2. Setup Client
+
+```bash
+cd client
+npm install
+```
+
+Configure your local environment using `.env.example`.
+
+Start the application:
+
+```bash
+npx expo start
+```
+
+### 3. Setup Server
+
+Open another terminal:
+
+```bash
+cd server
+npm install
+```
+
+Configure your local `.env` file.
+
+Start the backend:
+
+```bash
+npm run start:dev
+```
+
+## Development Guidelines
+
+- Keep frontend code inside `client/`.
+- Keep backend code inside `server/`.
+- Document API changes.
+- Never commit secrets or production credentials.
+- Use feature branches for new development.
+- Test changes before merging into main.
+
+## Version
+
+Current release: 1.0.0

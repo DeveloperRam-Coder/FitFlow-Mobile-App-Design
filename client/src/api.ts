@@ -1,11 +1,19 @@
+import * as SecureStore from 'expo-secure-store';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
+
+declare const __DEV__: boolean;
+declare const process: { env: Record<string, string | undefined> };
 
 const developmentHost = Constants.expoConfig?.hostUri
   ? new URL(`http://${Constants.expoConfig.hostUri}`).hostname
   : null;
 const defaultApiHost = developmentHost ?? '10.0.2.2';
-const API_URL = (process.env.EXPO_PUBLIC_API_URL ?? `http://${defaultApiHost}:3000/api`).replace(/\/$/, '');
+const configuredApiUrl = process.env.EXPO_PUBLIC_API_URL;
+const API_URL = (__DEV__
+  ? (configuredApiUrl ?? `http://${defaultApiHost}:3000/api`)
+  : configuredApiUrl
+)?.replace(/\/$/, '');
 const TOKEN_KEY = 'fitflow.accessToken';
 const TIMEOUT_MS = 15_000;
 let unauthorizedHandler: (() => void) | null = null;
@@ -156,7 +164,13 @@ export type Dashboard = {
 };
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const token = await AsyncStorage.getItem(TOKEN_KEY);
+  if (!API_URL) {
+    throw new Error('Production API URL is not configured. Set EXPO_PUBLIC_API_URL to an HTTPS origin.');
+  }
+  if (!__DEV__ && !API_URL.startsWith('https://')) {
+    throw new Error('Production API URL must use HTTPS.');
+  }
+  const token = await SecureStore.getItemAsync(TOKEN_KEY);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   let response: Response;
@@ -194,7 +208,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
       !path.startsWith('/auth/login') &&
       !path.startsWith('/auth/register')
     ) {
-      await AsyncStorage.removeItem(TOKEN_KEY);
+      await SecureStore.deleteItemAsync(TOKEN_KEY);
       unauthorizedHandler?.();
     }
     if (
@@ -215,14 +229,22 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
-  hasSession: () => AsyncStorage.getItem(TOKEN_KEY).then((token) => Boolean(token)),
+  async hasSession() {
+    const secureToken = await SecureStore.getItemAsync(TOKEN_KEY);
+    if (secureToken) return true;
+    const legacyToken = await AsyncStorage.getItem(TOKEN_KEY);
+    if (!legacyToken) return false;
+    await SecureStore.setItemAsync(TOKEN_KEY, legacyToken);
+    await AsyncStorage.removeItem(TOKEN_KEY);
+    return true;
+  },
   setupStatus: () => request<{ hasUsers: boolean }>('/auth/setup-status'),
   async login(email: string, password: string) {
     const result = await request<{ accessToken: string }>('/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     });
-    await AsyncStorage.setItem(TOKEN_KEY, result.accessToken);
+    await SecureStore.setItemAsync(TOKEN_KEY, result.accessToken);
   },
   createGym: (input: {
     gymName: string; gymPhone: string; gymEmail?: string; gymAddress?: string;
@@ -242,10 +264,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(input),
     });
-    await AsyncStorage.setItem(TOKEN_KEY, result.accessToken);
+    await SecureStore.setItemAsync(TOKEN_KEY, result.accessToken);
   },
   async logout() {
-    await AsyncStorage.removeItem(TOKEN_KEY);
+    await SecureStore.deleteItemAsync(TOKEN_KEY);
   },
   dashboard: () => request<Dashboard>('/dashboard'),
   members: (search = '') => request<Member[]>(`/members${search ? `?search=${encodeURIComponent(search)}` : ''}`),
@@ -359,4 +381,9 @@ export const api = {
   profile: () => request<OwnerProfile>('/auth/profile'),
   updateProfile: (input: { ownerName?: string; gymName?: string; email?: string; currentPassword?: string; newPassword?: string }) =>
     request<OwnerProfile>('/auth/profile', { method: 'PATCH', body: JSON.stringify(input) }),
+  deleteAccount: (currentPassword: string) =>
+    request<{ deleted: boolean }>('/auth/account', {
+      method: 'DELETE',
+      body: JSON.stringify({ currentPassword }),
+    }),
 };

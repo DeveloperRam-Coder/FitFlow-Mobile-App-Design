@@ -40,6 +40,9 @@ export type ProfileUpdate = {
 
 @Injectable()
 export class AuthService {
+  private readonly loginAttempts = new Map<string, { count: number; retryAt: number }>();
+  private readonly registrationAttempts = new Map<string, { count: number; retryAt: number }>();
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwt: JwtService,
@@ -55,6 +58,17 @@ export class AuthService {
   }
 
   async register(input: Registration) {
+    this.assertNotRateLimited(this.registrationAttempts, 'global', 10, 15 * 60_000);
+    this.recordFailure(this.registrationAttempts, 'global', 15 * 60_000);
+    const hasUsers = (await this.prisma.user.count()) > 0;
+    const publicRegistrationAllowed = this.config.get<string>('ALLOW_PUBLIC_REGISTRATION') === 'true';
+    if (
+      this.config.get<string>('NODE_ENV') === 'production'
+      && hasUsers
+      && !publicRegistrationAllowed
+    ) {
+      throw new ConflictException('Public registration is disabled. Contact the gym administrator.');
+    }
     const email = input.email.trim().toLowerCase();
     const passwordHash = await hash(input.password, 12);
     const user = await this.prisma.$transaction(async (transaction) => transaction.user.create({
@@ -83,12 +97,16 @@ export class AuthService {
   }
 
   async login(input: Credentials) {
+    const email = input.email.trim().toLowerCase();
+    this.assertNotRateLimited(this.loginAttempts, email, 5, 15 * 60_000);
     const user = await this.prisma.user.findUnique({
-      where: { email: input.email.trim().toLowerCase() },
+      where: { email },
     });
     if (!user || !(await compare(input.password, user.passwordHash))) {
+      this.recordFailure(this.loginAttempts, email, 15 * 60_000);
       throw new UnauthorizedException('Email or password is incorrect');
     }
+    this.loginAttempts.delete(email);
     return this.issueToken(user.id, user.gymId, user.fullName, user.role);
   }
 
@@ -185,6 +203,52 @@ export class AuthService {
       throw error;
     }
     return this.getProfile(userId);
+  }
+
+  async deleteAccount(userId: string, currentPassword: string) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw new UnauthorizedException('Your account is no longer available');
+    if (!(await compare(currentPassword, user.passwordHash))) {
+      throw new UnauthorizedException('Current password is incorrect');
+    }
+    await this.prisma.$transaction(async (transaction) => {
+      if (user.gymId) {
+        await transaction.gym.delete({ where: { id: user.gymId } });
+      }
+      await transaction.user.delete({ where: { id: userId } });
+    });
+    return { deleted: true };
+  }
+
+  private assertNotRateLimited(
+    attempts: Map<string, { count: number; retryAt: number }>,
+    key: string,
+    limit: number,
+    windowMs: number,
+  ) {
+    const now = Date.now();
+    const attempt = attempts.get(key);
+    if (!attempt) return;
+    if (now >= attempt.retryAt) {
+      attempts.delete(key);
+      return;
+    }
+    if (attempt.count >= limit) {
+      throw new UnauthorizedException('Too many attempts. Please try again later.');
+    }
+  }
+
+  private recordFailure(
+    attempts: Map<string, { count: number; retryAt: number }>,
+    key: string,
+    windowMs: number,
+  ) {
+    const now = Date.now();
+    const attempt = attempts.get(key);
+    attempts.set(key, {
+      count: (attempt && now < attempt.retryAt ? attempt.count : 0) + 1,
+      retryAt: now + windowMs,
+    });
   }
 
   private issueToken(userId: string, gymId: string | null, name: string, role: string) {

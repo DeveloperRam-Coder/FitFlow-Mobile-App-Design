@@ -1,11 +1,48 @@
+
+# Dependencies
 node_modules/
+
+# Expo
 .expo/
+web-build/
+
+# Build outputs
 dist/
+build/
 coverage/
-*.db
-*.db-journal
-server/prisma/*.db.pre-schema-upgrade-*.bak
+
+# Environment secrets
 .env
 .env.*
 !.env.example
+
+# TypeScript
 *.tsbuildinfo
+
+# Android generated files
+.gradle/
+android/.gradle/
+android/app/build/
+
+# iOS generated files
+ios/Pods/
+
+# Logs
+*.log
+npm-debug.log*
+
+# IDE and operating system
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Uploads
+server/uploads/
+
+# Local database files
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+server/prisma/*.db.pre-schema-upgrade-*.bak

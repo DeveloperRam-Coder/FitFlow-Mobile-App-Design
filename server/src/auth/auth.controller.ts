@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Patch, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Patch, Post, Req, UseGuards } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { Transform } from 'class-transformer';
 import { IsEmail, IsOptional, IsString, MinLength } from 'class-validator';
@@ -78,6 +78,12 @@ class LoginDto {
   @IsString()
   @MinLength(7)
   password!: string;
+}
+
+class DeleteAccountDto {
+  @IsString()
+  @MinLength(7)
+  currentPassword!: string;
 }
 
 class UpdateProfileDto {
@@ -165,5 +171,11 @@ export class AuthController {
   @UseGuards(AuthGuard('jwt'))
   updateProfile(@Req() req: AuthRequest, @Body() body: UpdateProfileDto) {
     return this.auth.updateProfile(req.user.sub, body);
+  }
+
+  @Delete('account')
+  @UseGuards(AuthGuard('jwt'))
+  deleteAccount(@Req() req: AuthRequest, @Body() body: DeleteAccountDto) {
+    return this.auth.deleteAccount(req.user.sub, body.currentPassword);
   }
 }
